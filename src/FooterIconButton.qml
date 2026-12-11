@@ -79,6 +79,26 @@ Item {
                 context.lineTo(13, 13.5);
                 context.moveTo(5, 9.5);
                 context.lineTo(11, 9.5);
+            } else if (control.iconName === "read") {
+                // An open book.
+                context.moveTo(8, 4.5);
+                context.bezierCurveTo(6.5, 3.2, 4.5, 3, 2, 3.5);
+                context.lineTo(2, 12.5);
+                context.bezierCurveTo(4.5, 12, 6.5, 12.2, 8, 13.5);
+                context.bezierCurveTo(9.5, 12.2, 11.5, 12, 14, 12.5);
+                context.lineTo(14, 3.5);
+                context.bezierCurveTo(11.5, 3, 9.5, 3.2, 8, 4.5);
+                context.lineTo(8, 13.5);
+            } else if (control.iconName === "edit") {
+                // A pencil.
+                context.moveTo(2.5, 13.5);
+                context.lineTo(3.2, 10.6);
+                context.lineTo(10.8, 3);
+                context.lineTo(13, 5.2);
+                context.lineTo(5.4, 12.8);
+                context.closePath();
+                context.moveTo(9.3, 4.5);
+                context.lineTo(11.5, 6.7);
             } else {
                 context.moveTo(2.5, 13);
                 context.lineTo(2.5, 3.5);

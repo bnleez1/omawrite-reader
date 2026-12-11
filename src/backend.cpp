@@ -9,6 +9,7 @@
 #include <QFileInfo>
 #include <QFont>
 #include <QFontDatabase>
+#include <QFontInfo>
 #include <QGuiApplication>
 #include <QMimeData>
 #include <QProcess>
@@ -40,6 +41,8 @@
 #include <iterator>
 
 #include "markdownhighlighter.h"
+
+#include <md4c-html.h>
 
 constexpr qreal typoraLineHeightPercent = 140;
 
@@ -535,7 +538,9 @@ void Backend::printDocument() {
                                                : QGuiApplication::primaryScreen();
         rendered.setDefaultFont(printFont(m_document->defaultFont(),
                                           screen ? screen->logicalDotsPerInchY() : 0.0));
-        rendered.setMarkdown(currentDocumentText());
+        // The same renderer as read mode: Qt's own Markdown import drops raw
+        // HTML, and a document written in HTML printed as a blank page.
+        rendered.setHtml(renderReadingHtml(currentDocumentText(), QString()));
         rendered.print(&printer);
     }
 }
@@ -563,6 +568,153 @@ void Backend::copyAsHtml() {
     mimeData->setText(rendered.toPlainText());
     QGuiApplication::clipboard()->setMimeData(mimeData);
     setStatus(tr("Copied as HTML."));
+}
+
+QString Backend::renderReadingHtml(const QString &markdown, const QString &linkColor) {
+    // md4c, unlike QTextDocument::setMarkdown, passes raw HTML through
+    // untouched, so a document written in HTML reads as it would in a browser.
+    const QByteArray input = markdown.toUtf8();
+    QByteArray output;
+    md_html(input.constData(), static_cast<MD_SIZE>(input.size()),
+            [](const MD_CHAR *text, MD_SIZE size, void *userdata) {
+                static_cast<QByteArray *>(userdata)->append(text, static_cast<qsizetype>(size));
+            },
+            &output, MD_DIALECT_GITHUB, MD_HTML_FLAG_SKIP_UTF8_BOM);
+
+    QString style;
+    if (QColor::isValidColorName(linkColor))
+        style = QStringLiteral("<style>a { color: %1; }</style>").arg(linkColor);
+    return QStringLiteral("<html><head>%1</head><body>%2</body></html>")
+        .arg(style, QString::fromUtf8(output));
+}
+
+QString Backend::readingMarkdown(const QTextDocument &reading) {
+    // Qt writes a forced line break as a bare newline, which Markdown reads
+    // as a space and which can't be told from the writer's own wrapping, so
+    // mark each one first and write a backslash break for it afterwards.
+    const QChar breakMark(0xE000);
+    std::unique_ptr<QTextDocument> copy(reading.clone());
+    // Qt writes text in a fixed-pitch font as code, and read mode shows the
+    // writing font, monospace by default; only real code should count.
+    // Omarchy's desktop font is often monospace too, so find one that isn't.
+    static const QFont proportional = [] {
+        QFont font = QFontDatabase::systemFont(QFontDatabase::GeneralFont);
+        if (!QFontInfo(font).fixedPitch())
+            return font;
+        const QStringList families = QFontDatabase::families();
+        for (const QString &family : families) {
+            if (!QFontDatabase::isFixedPitch(family) && !QFontDatabase::isPrivateFamily(family)
+                && QFontDatabase::writingSystems(family).contains(QFontDatabase::Latin)) {
+                font.setFamily(family);
+                break;
+            }
+        }
+        return font;
+    }();
+    copy->setDefaultFont(proportional);
+    for (QTextCursor found = copy->find(QString(QChar::LineSeparator)); !found.isNull();
+         found = copy->find(QString(QChar::LineSeparator), found))
+        found.insertText(QString(breakMark));
+    const QStringList lines =
+        copy->toMarkdown(QTextDocument::MarkdownDialectGitHub).split(QLatin1Char('\n'));
+
+    // Qt also wraps paragraphs and list items at 80 columns; join those lines
+    // back up so each stays one line, as typed. A wrapped line follows a
+    // non-blank line and starts with none of a list marker, quote, heading,
+    // table or fence; inside a list item it is indented.
+    static const QRegularExpression listItem(QStringLiteral("^(\\s*)([-*+]|\\d+[.)])\\s+"));
+    static const QRegularExpression blockStart(
+        QStringLiteral("^([-*+>#|]|\\d+[.)]\\s|```|~~~)"));
+    QStringList joined;
+    bool inFence = false;
+    bool inItem = false;
+    bool afterFence = false;
+    for (const QString &line : lines) {
+        // Qt runs the next block straight on from a closing fence.
+        if (afterFence && !line.isEmpty() && !line.startsWith(QLatin1String("```"))
+            && !line.startsWith(QLatin1String("~~~")))
+            joined << QString();
+        afterFence = false;
+        const bool fence = line.startsWith(QLatin1String("```"))
+                           || line.startsWith(QLatin1String("~~~"));
+        if (inFence || fence) {
+            // A code block keeps its lines, less the blank ones Qt leaves
+            // before the closing fence.
+            if (fence && inFence)
+                while (!joined.isEmpty() && joined.last().isEmpty())
+                    joined.removeLast();
+            joined << line;
+            if (fence) {
+                afterFence = inFence;
+                inFence = !inFence;
+            }
+            inItem = false;
+            continue;
+        }
+        const QString trimmed = line.trimmed();
+        const bool indented = !line.isEmpty() && line.at(0).isSpace();
+        const bool afterText = !joined.isEmpty() && !joined.last().isEmpty()
+                               && !joined.last().startsWith(QLatin1Char('#'))
+                               && !joined.last().startsWith(QLatin1Char('|'))
+                               && !joined.last().startsWith(QLatin1String("```"))
+                               && !joined.last().startsWith(QLatin1String("~~~"));
+        const bool continues = afterText && !trimmed.isEmpty()
+                               && !blockStart.match(trimmed).hasMatch()
+                               && (indented ? inItem : !blockStart.match(line).hasMatch());
+        if (continues) {
+            joined.last() += QLatin1Char(' ') + trimmed;
+        } else if (line.isEmpty() && !joined.isEmpty() && joined.last().isEmpty()) {
+            // One blank line between blocks is enough.
+        } else {
+            joined << line;
+            if (!line.isEmpty())
+                inItem = listItem.match(line).hasMatch();
+        }
+    }
+
+    // Write the breaks, continuing a list item at its text's indent.
+    QStringList result;
+    for (const QString &line : std::as_const(joined)) {
+        if (!line.contains(breakMark)) {
+            result << line;
+            continue;
+        }
+        const QRegularExpressionMatch item = listItem.match(line);
+        const QString indent(item.hasMatch() ? item.capturedLength(0) : 0, QLatin1Char(' '));
+        const QStringList parts = line.split(breakMark);
+        for (int i = 0; i < parts.size(); ++i) {
+            QString part = i == 0 ? parts.at(i) : indent + parts.at(i).trimmed();
+            if (i + 1 < parts.size()) {
+                while (part.endsWith(QLatin1Char(' ')))
+                    part.chop(1);
+                part += QLatin1Char('\\');
+            }
+            result << part;
+        }
+    }
+    QString markdown = result.join(QLatin1Char('\n'));
+
+    // Qt escapes more than it must; drop the escapes that make plain text
+    // noisy to read: a bracket pair that is no link, and a + mid-line.
+    static const QRegularExpression bracket(QStringLiteral("\\\\\\[([^\\]\\n]*)\\](?![(\\[:])"));
+    markdown.replace(bracket, QStringLiteral("[\\1]"));
+    static const QRegularExpression plus(QStringLiteral("(?<=\\S)([^\\n]*?)\\\\\\+"));
+    while (markdown.contains(plus))
+        markdown.replace(plus, QStringLiteral("\\1+"));
+
+    while (markdown.endsWith(QLatin1String("\n\n")))
+        markdown.chop(1);
+    return markdown;
+}
+
+QString Backend::readingHtml(const QString &linkColor) const {
+    return renderReadingHtml(currentDocumentText(), linkColor);
+}
+
+QString Backend::markdownFromReading(QQuickTextDocument *reading) const {
+    if (!reading || !reading->textDocument())
+        return currentDocumentText();
+    return readingMarkdown(*reading->textDocument());
 }
 
 QString Backend::clipboardUrl() const {

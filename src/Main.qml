@@ -47,6 +47,12 @@ ApplicationWindow {
     property bool replaceOpen: false
     property bool awaitingPendingSave: false
     property int lastWindowVisibility: Window.Windowed
+    // Read mode shows the document rendered. Its first edit asks first, as
+    // its edits come back to the source as plain Markdown.
+    property bool readMode: false
+    property bool readEditsAllowed: false
+    property bool readerLoading: false
+    property bool applyingReaderEdits: false
 
     onVisibilityChanged: {
         if (visibility !== Window.Hidden && visibility !== Window.Minimized)
@@ -58,6 +64,7 @@ ApplicationWindow {
     color: pageColor
 
     onClosing: function(close) {
+        flushReaderEdits();
         if (closeConfirmed || !backend.modified)
             return;
 
@@ -65,6 +72,55 @@ ApplicationWindow {
         pendingAction = "close";
         if (!unsavedChangesDialog.opened)
             unsavedChangesDialog.open();
+    }
+
+    function renderReader() {
+        readerLoading = true;
+        reader.text = backend.readingHtml(String(backend.themeAccent));
+        readerLoading = false;
+    }
+
+    function setReadMode(on) {
+        if (on === readMode)
+            return;
+        if (on) {
+            if (searchOpen)
+                closeSearch();
+            var editorRange = Math.max(1, editorFlick.contentHeight - editorFlick.height);
+            var fraction = editorFlick.contentY / editorRange;
+            renderReader();
+            readMode = true;
+            readerFlick.contentY = Math.max(0, Math.round(
+                fraction * Math.max(0, readerFlick.contentHeight - readerFlick.height)));
+            reader.forceActiveFocus();
+        } else {
+            flushReaderEdits();
+            readMode = false;
+            editor.forceActiveFocus();
+        }
+    }
+
+    // Writes read mode's edits to the source document, as one undo step.
+    function flushReaderEdits() {
+        if (!readerSync.running)
+            return;
+        readerSync.stop();
+        applyReaderEdits();
+    }
+
+    function applyReaderEdits() {
+        var markdown = backend.markdownFromReading(reader.textDocument);
+        if (markdown === backend.documentText())
+            return;
+        applyingReaderEdits = true;
+        editor.replaceText(0, editor.length, markdown);
+        applyingReaderEdits = false;
+    }
+
+    function allowReadEdits() {
+        readEditsAllowed = true;
+        backend.setStatus(qsTr("Read-mode edits are saved as Markdown."));
+        reader.forceActiveFocus();
     }
 
     function requestOpen(url) {
@@ -161,6 +217,7 @@ ApplicationWindow {
     // closed, and a search still waiting for a pause is dropped on closing,
     // so opening the bar searches again for what the field holds.
     function openSearch(withReplace) {
+        setReadMode(false);
         searchOpen = true;
         if (withReplace)
             replaceOpen = true;
@@ -195,7 +252,22 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Ctrl+S"
-        onActivated: backend.save()
+        onActivated: {
+            win.flushReaderEdits();
+            backend.save();
+        }
+    }
+
+    Shortcut {
+        sequence: "Ctrl+E"
+        onActivated: win.setReadMode(!win.readMode)
+    }
+
+    // Read mode's edits reach the source a moment after typing pauses.
+    Timer {
+        id: readerSync
+        interval: 400
+        onTriggered: win.applyReaderEdits()
     }
 
     Shortcut {
@@ -206,24 +278,28 @@ ApplicationWindow {
     Shortcut {
         sequence: "Ctrl+B"
         context: Qt.WindowShortcut
+        enabled: !win.readMode
         onActivated: editor.wrapSelection("**")
     }
 
     Shortcut {
         sequence: "Ctrl+I"
         context: Qt.WindowShortcut
+        enabled: !win.readMode
         onActivated: editor.wrapSelection("*")
     }
 
     Shortcut {
         sequence: "Ctrl+Shift+X"
         context: Qt.WindowShortcut
+        enabled: !win.readMode
         onActivated: editor.wrapSelection("~~")
     }
 
     Shortcut {
         sequence: "Ctrl+K"
         context: Qt.WindowShortcut
+        enabled: !win.readMode
         onActivated: editor.insertLink()
     }
 
@@ -261,17 +337,17 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Ctrl+Shift+S"
-        onActivated: backend.saveAsDialog()
+        onActivated: { win.flushReaderEdits(); backend.saveAsDialog() }
     }
 
     Shortcut {
         sequence: "Ctrl+P"
-        onActivated: backend.printDocument()
+        onActivated: { win.flushReaderEdits(); backend.printDocument() }
     }
 
     Shortcut {
         sequence: "Ctrl+Shift+C"
-        onActivated: backend.copyAsHtml()
+        onActivated: { win.flushReaderEdits(); backend.copyAsHtml() }
     }
 
     Shortcut {
@@ -282,13 +358,13 @@ ApplicationWindow {
     Shortcut {
         sequence: "Ctrl+Z"
         context: Qt.WindowShortcut
-        onActivated: editor.undo()
+        onActivated: win.readMode ? reader.undo() : editor.undo()
     }
 
     Shortcut {
         sequences: ["Ctrl+Shift+Z", "Ctrl+Y"]
         context: Qt.WindowShortcut
-        onActivated: editor.redo()
+        onActivated: win.readMode ? reader.redo() : editor.redo()
     }
 
     Shortcut {
@@ -326,11 +402,27 @@ ApplicationWindow {
 
         // Inserting the file leaves the caret at its end; start at the top.
         function onFileOpened() {
+            readerSync.stop();
+            win.readEditsAllowed = false;
             editor.cursorPosition = 0;
             editorFlick.scrollTo(0);
             if (win.searchOpen) {
                 win.searchMatchIndex = -1;
                 win.updateSearch(false);
+            }
+            // A file with something in it opens in read mode; an empty one
+            // is there to be written in, and an open Find bar works on the
+            // source, so it keeps edit mode.
+            if (win.searchOpen) {
+                // Stay where the search is.
+            } else if (backend.documentText().length > 0) {
+                if (win.readMode)
+                    win.renderReader();
+                else
+                    win.setReadMode(true);
+                readerFlick.contentY = 0;
+            } else {
+                win.setReadMode(false);
             }
         }
 
@@ -422,6 +514,23 @@ ApplicationWindow {
         onReloadRequested: backend.reloadFromDisk()
     }
 
+    ReadEditDialog {
+        id: readEditDialog
+        objectName: "readEditDialog"
+        darkMode: win.darkMode
+        pageColor: win.pageColor
+        textScale: win.textScale
+        textColor: win.textColor
+        strongTextColor: win.textColor
+        activeButtonColor: backend.themeAccent
+        activeButtonLabelColor: backend.themeAccentForeground
+        containerWidth: win.width
+        containerHeight: win.height
+
+        onEditRequested: win.allowReadEdits()
+        onClosed: if (!win.readEditsAllowed) reader.forceActiveFocus()
+    }
+
     ShortcutsDialog {
         id: shortcutsDialog
         darkMode: win.darkMode
@@ -444,6 +553,7 @@ ApplicationWindow {
         Flickable {
             id: editorFlick
             objectName: "editorScroll"
+            visible: !win.readMode
             anchors.fill: parent
             anchors.leftMargin: 24
             anchors.rightMargin: 24
@@ -1021,6 +1131,8 @@ ApplicationWindow {
 
                 onTextChanged: {
                     hoveredLinkUrl = "";
+                    if (win.readMode && !win.applyingReaderEdits && !readerSync.running)
+                        readerRefresh.restart();
                     if (win.searchUpdating)
                         return;
                     var contentChanged = backend.editorTextChanged();
@@ -1100,6 +1212,113 @@ ApplicationWindow {
             }
         }
 
+        Timer {
+            id: readerRefresh
+            interval: 150
+            onTriggered: if (win.readMode && !readerSync.running) win.renderReader()
+        }
+
+        Flickable {
+            id: readerFlick
+            objectName: "readerScroll"
+            visible: win.readMode
+            anchors.fill: parent
+            anchors.leftMargin: 24
+            anchors.rightMargin: 24
+            anchors.topMargin: win.footerHeight
+            anchors.bottomMargin: win.footerHeight
+            clip: true
+            contentWidth: width
+            contentHeight: Math.max(height, reader.y + reader.implicitHeight + 220)
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+            function ensureCursorVisible() {
+                if (!reader.activeFocus)
+                    return;
+                var margin = 24;
+                var top = reader.y + reader.cursorRectangle.y;
+                var bottom = top + reader.cursorRectangle.height;
+                if (bottom + margin > contentY + height)
+                    contentY = Math.min(contentHeight - height, bottom + margin - height);
+                else if (top - margin < contentY)
+                    contentY = Math.max(0, top - margin);
+            }
+
+            TextEdit {
+                id: reader
+                objectName: "readerView"
+                x: Math.round((readerFlick.width - width) / 2)
+                y: Math.max(0, Math.max(42, Math.round(win.height * 0.05)) - win.footerHeight)
+                width: win.editorWidth
+                height: Math.max(readerFlick.height - y - 96, implicitHeight + 20)
+                textFormat: TextEdit.RichText
+                wrapMode: TextEdit.Wrap
+                // Until the first edit is allowed, keys that would change the
+                // text ask first; selecting and copying work all along.
+                readOnly: !win.readEditsAllowed
+                selectByMouse: true
+                selectByKeyboard: true
+                persistentSelection: true
+                activeFocusOnPress: true
+                color: win.textColor
+                selectedTextColor: win.selectionTextColor
+                selectionColor: win.selectionFill
+                font.family: backend.editorFont
+                font.pixelSize: win.editorFontPixelSize
+                renderType: Screen.devicePixelRatio % 1 === 0 ? TextEdit.NativeRendering : TextEdit.QtRendering
+                cursorVisible: activeFocus
+                cursorDelegate: Rectangle {
+                    width: 1
+                    color: win.textColor
+                    visible: !reader.readOnly
+                }
+                onCursorRectangleChanged: readerFlick.ensureCursorVisible()
+                onTextChanged: {
+                    if (!win.readerLoading && win.readEditsAllowed)
+                        readerSync.restart();
+                }
+                // Links open while reading; once editing, a click places the caret.
+                onLinkActivated: function(link) {
+                    if (reader.readOnly)
+                        Qt.openUrlExternally(link);
+                }
+
+                Keys.onPressed: function(event) {
+                    // Once editable, rich text takes Ctrl+E as end of line
+                    // before the window's shortcut sees it.
+                    if (event.key === Qt.Key_E && event.modifiers === Qt.ControlModifier) {
+                        win.setReadMode(false);
+                        event.accepted = true;
+                        return;
+                    }
+                    if (!reader.readOnly)
+                        return;
+                    var command = event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier);
+                    var editingKey = event.key === Qt.Key_Backspace || event.key === Qt.Key_Delete
+                        || event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+                        || event.key === Qt.Key_Tab
+                        || ((event.modifiers & Qt.ControlModifier)
+                            && (event.key === Qt.Key_V || event.key === Qt.Key_X))
+                        || (!command && event.text.length > 0 && event.text.charCodeAt(0) >= 32);
+                    if (!editingKey)
+                        return;
+                    event.accepted = true;
+                    if (backend.documentText().length === 0)
+                        win.allowReadEdits();
+                    else
+                        readEditDialog.open();
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    acceptedButtons: Qt.NoButton
+                    cursorShape: reader.hoveredLink.length > 0 && reader.readOnly
+                        ? Qt.PointingHandCursor : (reader.readOnly ? Qt.ArrowCursor : Qt.IBeamCursor)
+                }
+            }
+        }
+
         Row {
             id: footerStatus
             anchors.left: parent.left
@@ -1118,7 +1337,10 @@ ApplicationWindow {
                 tooltip: qsTr("Save")
                 tooltipColor: win.panelColor
                 tooltipTextColor: win.textColor
-                onClicked: backend.save()
+                onClicked: {
+                    win.flushReaderEdits();
+                    backend.save();
+                }
             }
 
             FooterIconButton {
@@ -1145,6 +1367,18 @@ ApplicationWindow {
                 tooltipColor: win.panelColor
                 tooltipTextColor: win.textColor
                 onClicked: fontPicker.opened ? fontPicker.close() : fontPicker.open()
+            }
+
+            FooterIconButton {
+                objectName: "modeToggle"
+                iconName: win.readMode ? "edit" : "read"
+                size: win.scaledSize(16)
+                iconColor: win.readMode ? win.textColor : win.mutedColor
+                opacity: win.readMode ? 0.9 : 0.55
+                tooltip: win.readMode ? qsTr("Edit Mode") : qsTr("Read Mode")
+                tooltipColor: win.panelColor
+                tooltipTextColor: win.textColor
+                onClicked: win.setReadMode(!win.readMode)
             }
 
             Label {
@@ -1181,7 +1415,7 @@ ApplicationWindow {
             mutedColor: win.mutedColor
             highlightColor: backend.themeAccent
             onFontChosen: function(family) { backend.editorFont = family; }
-            onClosed: editor.forceActiveFocus()
+            onClosed: (win.readMode ? reader : editor).forceActiveFocus()
         }
 
         Label {

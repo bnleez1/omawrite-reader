@@ -18,6 +18,7 @@
 #include <QStandardPaths>
 #include <QClipboard>
 #include <QMimeData>
+#include <QPrinter>
 #include <private/qguiapplication_p.h>
 #include <qpa/qplatformtheme.h>
 #include "cli.h"
@@ -2429,6 +2430,169 @@ private slots:
         QCOMPARE(step(QStringLiteral("😀\nb"), 3, -1), 2);
     }
 
+    void rendersRawHtmlForReadMode() {
+        const QString html = Backend::renderReadingHtml(
+            QStringLiteral("<div style=\"font-size: 11pt;\">\n\n<p><b>Label</b><br>\nnext</p>\n\n"
+                           "<ul>\n<li>one</li>\n</ul>\n\n</div>\n\n# Heading\n\n**bold**\n"),
+            QStringLiteral("#123456"));
+        QVERIFY(html.contains(QStringLiteral("<p><b>Label</b><br>")));
+        QVERIFY(html.contains(QStringLiteral("<li>one</li>")));
+        QVERIFY(html.contains(QStringLiteral("<h1>Heading</h1>")));
+        QVERIFY(html.contains(QStringLiteral("<strong>bold</strong>")));
+        QVERIFY(html.contains(QStringLiteral("a { color: #123456; }")));
+
+        QTextDocument reading;
+        reading.setHtml(html);
+        QVERIFY(reading.toPlainText().startsWith(QStringLiteral("Label")));
+        QVERIFY(!reading.toPlainText().contains(QStringLiteral("<b>")));
+    }
+
+    void printsDocumentsWrittenInHtml() {
+        // Print lays out read mode's rendering; an HTML document used to
+        // come out as a blank page.
+        QTextDocument printed;
+        printed.setHtml(Backend::renderReadingHtml(
+            QStringLiteral("<div style=\"font-size: 11pt;\">\n\n<p><b>Title</b></p>\n\n</div>\n"),
+            QString()));
+        QCOMPARE(printed.toPlainText().trimmed(), QStringLiteral("Title"));
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QPrinter printer(QPrinter::HighResolution);
+        printer.setOutputFormat(QPrinter::PdfFormat);
+        printer.setOutputFileName(dir.filePath(QStringLiteral("out.pdf")));
+        printed.print(&printer);
+        QVERIFY(QFileInfo(dir.filePath(QStringLiteral("out.pdf"))).size() > 0);
+    }
+
+    void opensFilesInReadMode() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString fullPath = directory.filePath(QStringLiteral("full.md"));
+        const QString emptyPath = directory.filePath(QStringLiteral("empty.md"));
+        writeFile(fullPath, "<p><b>Hello</b></p>\n");
+        writeFile(emptyPath, "");
+
+        const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
+        QVERIFY(!mainQmlPath.isEmpty());
+        Backend backend;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(mainQmlPath));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QObject *reader = window->findChild<QObject *>(QStringLiteral("readerView"));
+        QVERIFY(reader);
+
+        // A new document starts in edit mode.
+        QVERIFY(!window->property("readMode").toBool());
+
+        backend.open(QUrl::fromLocalFile(fullPath));
+        QVERIFY(window->property("readMode").toBool());
+        auto *readerDocument = qobject_cast<QQuickTextDocument *>(
+            reader->property("textDocument").value<QObject *>());
+        QVERIFY(readerDocument);
+        QCOMPARE(readerDocument->textDocument()->toPlainText(), QStringLiteral("Hello"));
+
+        // An empty file is for writing.
+        backend.open(QUrl::fromLocalFile(emptyPath));
+        QVERIFY(!window->property("readMode").toBool());
+    }
+
+    void writesReadModeEditsAsMarkdown() {
+        const auto roundTrip = [](const QString &markdown) {
+            QTextDocument reading;
+            reading.setHtml(Backend::renderReadingHtml(markdown, QString()));
+            return Backend::readingMarkdown(reading);
+        };
+
+        // HTML comes back as Markdown, a forced break as a backslash break.
+        QCOMPARE(roundTrip(QStringLiteral("<p><b>Title</b><br>\nsub line</p>\n")),
+                 QStringLiteral("**Title**\\\nsub line\n"));
+
+        // Long paragraphs and list items stay on one line, unlike Qt's
+        // 80-column wrapping, and lists keep their nesting.
+        const QString longLine = QStringLiteral(
+            "a paragraph that runs well past the eighty columns Qt wraps its Markdown at");
+        QCOMPARE(roundTrip(longLine + QStringLiteral("\n")), longLine + QStringLiteral("\n"));
+        QCOMPARE(roundTrip(QStringLiteral("- ") + longLine + QStringLiteral("\n  - nested\n")),
+                 QStringLiteral("- ") + longLine + QStringLiteral("\n  - nested\n"));
+
+        // A bracket that is no link loses Qt's escape; a link stays a link.
+        QCOMPARE(roundTrip(QStringLiteral("Click **+ Create** [Crear] or [here](https://x.y).\n")),
+                 QStringLiteral("Click **+ Create** [Crear] or [here](https://x.y).\n"));
+
+        // Inline code stays code, and nothing else turns into it.
+        QCOMPARE(roundTrip(QStringLiteral("run `make` now\n")), QStringLiteral("run `make` now\n"));
+
+        // Code keeps its lines, and what follows it stays a paragraph.
+        QCOMPARE(roundTrip(QStringLiteral("```\ncode line\n```\n\nafter\n")),
+                 QStringLiteral("```\ncode line\n```\n\nafter\n"));
+    }
+
+    void togglesReadModeAndAsksBeforeEditing() {
+        const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
+        QVERIFY(!mainQmlPath.isEmpty());
+
+        Backend backend;
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(mainQmlPath));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QObject *editor = window->findChild<QObject *>(QStringLiteral("sourceEditor"));
+        QObject *reader = window->findChild<QObject *>(QStringLiteral("readerView"));
+        QObject *dialog = window->findChild<QObject *>(QStringLiteral("readEditDialog"));
+        QVERIFY(editor);
+        QVERIFY(reader);
+        QVERIFY(dialog);
+
+        const QString source = QStringLiteral("<p><b>Hello</b> world</p>\n");
+        editor->setProperty("text", source);
+
+        QTest::keyClick(window, Qt::Key_E, Qt::ControlModifier);
+        QVERIFY(window->property("readMode").toBool());
+        QVERIFY(reader->property("readOnly").toBool());
+        auto *readerDocument = qobject_cast<QQuickTextDocument *>(
+            reader->property("textDocument").value<QObject *>());
+        QVERIFY(readerDocument);
+        QCOMPARE(readerDocument->textDocument()->toPlainText(), QStringLiteral("Hello world"));
+
+        // Formatting shortcuts leave the hidden source alone.
+        QTest::keyClick(window, Qt::Key_B, Qt::ControlModifier);
+        QCOMPARE(backend.documentText(), source);
+
+        // Typing asks first, and changes nothing until allowed.
+        QTest::keyClick(window, 'x');
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QCOMPARE(backend.documentText(), source);
+        QMetaObject::invokeMethod(dialog, "close");
+        QTRY_VERIFY(!dialog->property("opened").toBool());
+        QVERIFY(reader->property("readOnly").toBool());
+
+        // Once allowed, edits reach the source as Markdown.
+        QMetaObject::invokeMethod(dialog, "editRequested");
+        QVERIFY(!reader->property("readOnly").toBool());
+        QMetaObject::invokeMethod(reader, "forceActiveFocus");
+        reader->setProperty("cursorPosition", 11);
+        QTest::keyClick(window, '!');
+        QTest::keyClick(window, Qt::Key_E, Qt::ControlModifier);
+        QVERIFY(!window->property("readMode").toBool());
+        QCOMPARE(backend.documentText(), QStringLiteral("**Hello** world!\n"));
+
+        // One undo in edit mode brings the HTML back.
+        QMetaObject::invokeMethod(editor, "undo");
+        QCOMPARE(backend.documentText(), source);
+    }
+
     void savesAndOpensFromFooterButtons() {
         const QString mainQmlPath = QFINDTESTDATA("../src/Main.qml");
         QVERIFY(!mainQmlPath.isEmpty());
@@ -2442,8 +2606,7 @@ private slots:
         QVERIFY2(window, qPrintable(component.errorString()));
 
         QVERIFY(window->findChild<QObject *>(QStringLiteral("sourceEditor")));
-        QVERIFY(!window->findChild<QObject *>(QStringLiteral("renderedPreview")));
-        QVERIFY(!window->findChild<QObject *>(QStringLiteral("modeToggle")));
+        QVERIFY(window->findChild<QObject *>(QStringLiteral("modeToggle")));
 
         QObject *saveButton = window->findChild<QObject *>(QStringLiteral("saveButton"));
         QObject *openButton = window->findChild<QObject *>(QStringLiteral("openButton"));

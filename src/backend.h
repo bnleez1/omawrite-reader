@@ -12,6 +12,9 @@
 #include <QVariantList>
 #include <memory>
 
+class QQuickTextDocument;
+class QTextDocument;
+
 class MarkdownHighlighter;
 class QFont;
 class QTextDocument;
@@ -92,6 +95,12 @@ public:
     Q_INVOKABLE void holdAutoSave(bool held);
     Q_INVOKABLE void printDocument();
     Q_INVOKABLE void copyAsHtml();
+    // Read mode shows the document rendered, raw HTML included, and can be
+    // edited there; its edits come back to the source as plain Markdown.
+    Q_INVOKABLE QString readingHtml(const QString &linkColor) const;
+    Q_INVOKABLE QString markdownFromReading(QQuickTextDocument *reading) const;
+    static QString renderReadingHtml(const QString &markdown, const QString &linkColor);
+    static QString readingMarkdown(const QTextDocument &reading);
     Q_INVOKABLE void newWindow();
     Q_INVOKABLE QString clipboardUrl() const;
     Q_INVOKABLE QString clipboardText() const;

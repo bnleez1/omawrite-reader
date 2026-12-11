@@ -20,7 +20,11 @@ file(GLOB omawrite_sources CONFIGURE_DEPENDS src/*.cpp src/*.h)
 list(REMOVE_ITEM omawrite_sources ${CMAKE_SOURCE_DIR}/src/main.cpp)
 add_library(omawrite_core STATIC ${omawrite_sources})
 target_include_directories(omawrite_core PUBLIC src)
+# md4c renders read mode; Qt itself links it, so it is already installed.
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(MD4C_HTML REQUIRED IMPORTED_TARGET md4c-html)
 target_link_libraries(omawrite_core PUBLIC
+  PkgConfig::MD4C_HTML
   Qt6::Core Qt6::Gui Qt6::Concurrent Qt6::Widgets Qt6::PrintSupport
   Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus)
 target_compile_options(omawrite_core PUBLIC -Wall -Wextra)

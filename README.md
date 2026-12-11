@@ -1,4 +1,76 @@
-# Omawrite
+# Omawrite Reader
+
+**An unofficial fork of [Omawrite](https://github.com/omacom/omawrite)** ("Write" in
+Omarchy) that adds a read mode. It is not affiliated with, endorsed by, or supported by
+Omarchy or the Omawrite authors. Please report problems with this fork
+here, not upstream.
+
+Based on Omawrite **v0.7.9** (`7c794f2`). Everything below "Original README" is the
+upstream documentation, updated only where this fork changes behaviour.
+
+## What this fork changes
+
+- **Read mode.** `Ctrl+E`, or the book icon in the footer, switches between the Markdown
+  source and a rendered view. Rendering uses [md4c](https://github.com/mity/md4c), which
+  passes raw HTML through, so documents written partly or wholly in HTML display
+  properly. Qt's own Markdown import drops raw HTML.
+- **Files open in read mode.** Opening a file that has content shows it rendered. New and
+  empty documents, and files opened while Find is open, start in edit mode.
+- **Editing in read mode.** The first edit in read mode asks for confirmation, because
+  read-mode edits are written back to the file as **plain Markdown**. That conversion
+  removes HTML formatting such as font sizes and colours. One `Ctrl+Z` in edit mode
+  restores the previous text.
+- **Printing.** Print lays out the same rendering as read mode, so HTML documents no
+  longer print as a blank page.
+- **Not changed:** *Copy as HTML* still uses Qt's Markdown import.
+
+Upstream removed an earlier preview mode in
+[`ad65d2f`](https://github.com/omacom/omawrite/commit/ad65d2f) ("Replace preview with
+footer file controls"). This fork brings back a different read mode for people who want
+one. It is not meant as a criticism of that decision.
+
+## Installing this fork
+
+Installing it doesn't touch the `omawrite` package. It installs a copy for your user
+that takes over the "Write" launcher entry and opening Markdown files:
+
+```sh
+bin/build
+install -Dm755 build/omawrite ~/.local/bin/omawrite
+sed "s|^Exec=omawrite %f|Exec=$HOME/.local/bin/omawrite %f|" \
+  /usr/share/applications/omawrite.desktop > ~/.local/share/applications/omawrite.desktop
+```
+
+To go back to the packaged Omawrite:
+
+```sh
+rm ~/.local/bin/omawrite ~/.local/share/applications/omawrite.desktop
+```
+
+Updates to the `omawrite` package don't reach this copy; rebuild from this repository
+to update it. Building needs `md4c` as well as the requirements below. On Arch it is
+already installed as a dependency of `qt6-base`.
+
+## How this fork was made
+
+The changes in this fork were written with the help of Claude, an AI assistant made by
+Anthropic, and are marked as co-authored in the commit history. They are covered by
+the project's offscreen Qt test suite (`bin/test`), with new tests for read mode,
+the Markdown conversion and printing, and were checked by hand on real documents.
+
+## License and credits
+
+Omawrite is © 2026 David Heinemeier Hansson and contributors, released under the
+[MIT License](LICENSE). This fork keeps that license and notice, and its changes are
+released under the same terms. The bundled IBM Plex Mono font remains under the
+[SIL Open Font License 1.1](fonts/OFL.txt). md4c is linked dynamically and is
+MIT-licensed. "Omarchy" and "Omawrite" are names of their respective owners, used here
+only to say where this fork comes from.
+
+---
+
+## Original README
+
 
 A dead-simple Markdown writing app built with Qt Quick and C++ that automatically follows system dark/light mode.
 
@@ -7,6 +79,8 @@ A dead-simple Markdown writing app built with Qt Quick and C++ that automaticall
 
 
 ## Install
+
+*(This installs the original Omawrite, not this fork; see "Installing this fork" above.)*
 
 Install via the Omarchy Package Repository via the `omawrite` package. It's installed by default in new installations of Omarchy (from Quattro forward).
 
@@ -29,6 +103,9 @@ Install via the Omarchy Package Repository via the `omawrite` package. It's inst
 - `Ctrl+B`, `Ctrl+I`, and `Ctrl+Shift+X` toggle bold, italic, and strikethrough Markdown. `Ctrl+K` inserts a link.
 - `Ctrl+=` and `Ctrl+-` change the text size, `Ctrl+0` returns to the default.
   `Ctrl+scroll` does the same.
+- `Ctrl+E` switches between edit mode and read mode, which shows the document
+  rendered, raw HTML included. The first edit in read mode asks first, since
+  read-mode edits are saved back as plain Markdown.
 - `Ctrl+Shift+C` copies the rendered document as HTML, with plain text as a fallback.
 - `Ctrl+?`, `Ctrl+/`, or `F1` shows the keyboard shortcut reference.
 - In the unsaved-changes dialog, `C`, `D`, and `S` choose Cancel, Discard, and Save, with or without `Alt`. `Escape` cancels.
@@ -55,6 +132,7 @@ Omawrite speaks the language picked under Omarchy's Setup > Language and switche
 ## Requirements
 
 - Qt 6: `qt6-base` and `qt6-declarative` (which includes Qt Quick Controls)
+- `md4c` (this fork's read mode and printing)
 - `xdg-desktop-portal` and a portal backend
 
 The IBM Plex Mono font is bundled under the SIL Open Font License 1.1; see

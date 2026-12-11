@@ -51,6 +51,28 @@ Updates to the `omawrite` package don't reach this copy; rebuild from this repos
 to update it. Building needs `md4c` as well as the requirements below. On Arch it is
 already installed as a dependency of `qt6-base`.
 
+### Automatic updates (optional)
+
+[`contrib/auto-update/`](contrib/auto-update) has a script and a weekly systemd user
+timer that keep this fork current with Omawrite releases. When Omawrite tags a new
+release, the script merges it into `reader-mode` in a separate worktree, builds it, and
+runs the full test suite. It installs the result and moves the branch forward **only if
+the merge is clean and every test passes**. Otherwise it changes nothing and sends a
+desktop notification. It never pushes anywhere. It expects this repository at
+`~/src/omawrite` with Omawrite as the `upstream` remote, on the `reader-mode` branch
+with no uncommitted changes.
+
+```sh
+git remote add upstream https://github.com/omacom/omawrite.git
+install -Dm755 contrib/auto-update/omawrite-reader-update ~/.local/bin/omawrite-reader-update
+cp contrib/auto-update/omawrite-reader-update.{service,timer} ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now omawrite-reader-update.timer
+```
+
+The log is at `~/.local/state/omawrite-reader/update.log`. To turn it off:
+`systemctl --user disable --now omawrite-reader-update.timer`.
+
 ## How this fork was made
 
 The changes in this fork were written with the help of Claude, an AI assistant made by

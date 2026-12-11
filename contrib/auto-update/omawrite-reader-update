@@ -1,0 +1,94 @@
+#!/bin/bash
+# Keeps the omawrite-reader fork (Write with read mode) up to date with
+# Omawrite releases. Run weekly by omawrite-reader-update.timer.
+#
+# When upstream has a release tag newer than this fork's code, it merges that
+# tag into the reader-mode branch in a separate worktree, builds it and runs
+# the full test suite. Only if the merge is clean and every test passes does it
+# install the new build and move the branch forward. Otherwise it changes
+# nothing and sends a desktop notification. It never pushes to GitHub.
+#
+# Overridable for testing: REPO, INSTALL_BIN, DESKTOP_OUT, STATE_DIR, NOTIFY.
+set -uo pipefail
+
+REPO="${REPO:-$HOME/src/omawrite}"
+BRANCH=reader-mode
+INSTALL_BIN="${INSTALL_BIN:-$HOME/.local/bin/omawrite}"
+DESKTOP_OUT="${DESKTOP_OUT:-$HOME/.local/share/applications/omawrite.desktop}"
+STATE_DIR="${STATE_DIR:-$HOME/.local/state/omawrite-reader}"
+NOTIFY="${NOTIFY:-1}"
+WORK="$STATE_DIR/work"
+LOG="$STATE_DIR/update.log"
+
+mkdir -p "$STATE_DIR"
+exec >>"$LOG" 2>&1
+echo "=== $(date '+%F %T') checking for Omawrite updates"
+
+notify() {
+    echo "NOTE: $1 — $2"
+    [ "$NOTIFY" = 1 ] && notify-send -a "Write (read mode)" "$1" "$2" 2>/dev/null || true
+}
+
+cleanup() {
+    git -C "$REPO" worktree remove --force "$WORK" 2>/dev/null || rm -rf "$WORK"
+    git -C "$REPO" worktree prune 2>/dev/null || true
+}
+
+fail() {
+    notify "Write update needs attention" "$1 Nothing was changed. Log: $LOG"
+    cleanup
+    exit 1
+}
+
+exec 9>"$STATE_DIR/lock"
+flock -n 9 || { echo "another update is running"; exit 0; }
+
+cd "$REPO" || fail "The source folder $REPO is missing."
+[ "$(git branch --show-current)" = "$BRANCH" ] || fail "The source folder is not on the $BRANCH branch."
+[ -z "$(git status --porcelain)" ] || fail "The source folder has uncommitted changes."
+
+git fetch -q upstream --tags || { echo "fetch failed (offline?); will retry next time"; exit 0; }
+
+# Omarchy packages release tags, so follow the newest one rather than master.
+latest=$(git tag -l 'v*' --sort=-v:refname | head -1)
+[ -n "$latest" ] || fail "No upstream release tags were found."
+if git merge-base --is-ancestor "$latest" "$BRANCH"; then
+    echo "up to date with $latest"
+    exit 0
+fi
+echo "new upstream release: $latest"
+
+cleanup
+git worktree add -q --detach "$WORK" "$BRANCH" || fail "Could not prepare a work area."
+cd "$WORK" || fail "Could not enter the work area."
+
+if ! git merge -q --no-edit -m "Merge Omawrite $latest into reader-mode" "$latest"; then
+    git diff --name-only --diff-filter=U
+    git merge --abort
+    fail "Omawrite $latest clashes with read mode and needs merging by hand."
+fi
+
+if ! cmake -S . -B build -DCMAKE_BUILD_TYPE=Release >/dev/null || ! cmake --build build -j"$(nproc)"; then
+    fail "Omawrite $latest with read mode did not build."
+fi
+if ! QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure --no-tests=error; then
+    fail "Omawrite $latest with read mode failed its tests."
+fi
+
+merged=$(git rev-parse HEAD)
+
+# Install: copy beside the old program and swap, so a running window is fine.
+install -Dm755 build/omawrite "$INSTALL_BIN.new" && mv -f "$INSTALL_BIN.new" "$INSTALL_BIN" \
+    || fail "Could not install the new build."
+if [ -f /usr/share/applications/omawrite.desktop ]; then
+    mkdir -p "$(dirname "$DESKTOP_OUT")"
+    sed "s|^Exec=omawrite %f|Exec=$INSTALL_BIN %f|" /usr/share/applications/omawrite.desktop >"$DESKTOP_OUT"
+fi
+
+cd "$REPO" || fail "The source folder $REPO is missing."
+cleanup
+git merge -q --ff-only "$merged" || fail "Installed, but could not move the $BRANCH branch forward."
+cmake --build build -j"$(nproc)" >/dev/null 2>&1 || true
+
+notify "Write updated to Omawrite $latest" "Read mode kept; all tests passed. Push to GitHub when you're ready."
+echo "installed $latest ($merged)"

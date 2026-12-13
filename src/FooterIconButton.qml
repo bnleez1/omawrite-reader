@@ -99,6 +99,99 @@ Item {
                 context.closePath();
                 context.moveTo(9.3, 4.5);
                 context.lineTo(11.5, 6.7);
+            } else if (control.iconName === "panel-left" || control.iconName === "panel-right") {
+                // A window with its side panel ruled off.
+                context.moveTo(2.5, 3);
+                context.lineTo(13.5, 3);
+                context.lineTo(13.5, 13);
+                context.lineTo(2.5, 13);
+                context.closePath();
+                var edge = control.iconName === "panel-left" ? 6.5 : 9.5;
+                context.moveTo(edge, 3);
+                context.lineTo(edge, 13);
+            } else if (control.iconName === "files") {
+                // Two stacked pages.
+                context.moveTo(5.5, 2.5);
+                context.lineTo(13.5, 2.5);
+                context.lineTo(13.5, 11);
+                context.moveTo(2.5, 5);
+                context.lineTo(11, 5);
+                context.lineTo(11, 13.5);
+                context.lineTo(2.5, 13.5);
+                context.closePath();
+            } else if (control.iconName === "search") {
+                context.arc(7, 7, 4.2, 0, Math.PI * 2);
+                context.moveTo(10.2, 10.2);
+                context.lineTo(13.8, 13.8);
+            } else if (control.iconName === "new-note") {
+                // A page with a plus.
+                context.moveTo(9.5, 2.5);
+                context.lineTo(3, 2.5);
+                context.lineTo(3, 13.5);
+                context.lineTo(13, 13.5);
+                context.lineTo(13, 6);
+                context.moveTo(12.5, 1.5);
+                context.lineTo(12.5, 5.5);
+                context.moveTo(10.5, 3.5);
+                context.lineTo(14.5, 3.5);
+            } else if (control.iconName === "new-folder") {
+                context.moveTo(2.5, 13);
+                context.lineTo(2.5, 3.5);
+                context.lineTo(6.5, 3.5);
+                context.lineTo(8.5, 5.5);
+                context.lineTo(13.5, 5.5);
+                context.lineTo(13.5, 13);
+                context.closePath();
+                context.moveTo(8, 7.5);
+                context.lineTo(8, 11.5);
+                context.moveTo(6, 9.5);
+                context.lineTo(10, 9.5);
+            } else if (control.iconName === "collapse") {
+                // Two chevrons closing on a line.
+                context.moveTo(5, 2.5);
+                context.lineTo(8, 5.5);
+                context.lineTo(11, 2.5);
+                context.moveTo(5, 13.5);
+                context.lineTo(8, 10.5);
+                context.lineTo(11, 13.5);
+                context.moveTo(3, 8);
+                context.lineTo(13, 8);
+            } else if (control.iconName === "outline") {
+                context.moveTo(2.5, 3.5);
+                context.lineTo(13.5, 3.5);
+                context.moveTo(5.5, 8);
+                context.lineTo(13.5, 8);
+                context.moveTo(8.5, 12.5);
+                context.lineTo(13.5, 12.5);
+            } else if (control.iconName === "links") {
+                // Two chain links.
+                context.moveTo(7, 5);
+                context.lineTo(8.6, 3.4);
+                context.bezierCurveTo(10, 2, 12.6, 2, 13.4, 3.4);
+                context.bezierCurveTo(14.2, 4.6, 14, 6.2, 12.6, 7.4);
+                context.lineTo(11, 9);
+                context.moveTo(9, 11);
+                context.lineTo(7.4, 12.6);
+                context.bezierCurveTo(6, 14, 3.4, 14, 2.6, 12.6);
+                context.bezierCurveTo(1.8, 11.4, 2, 9.8, 3.4, 8.6);
+                context.lineTo(5, 7);
+                context.moveTo(6, 10);
+                context.lineTo(10, 6);
+            } else if (control.iconName === "properties") {
+                // A tag.
+                context.moveTo(2.5, 2.5);
+                context.lineTo(8, 2.5);
+                context.lineTo(13.5, 8);
+                context.lineTo(8, 13.5);
+                context.lineTo(2.5, 8);
+                context.closePath();
+                context.moveTo(6, 5.2);
+                context.arc(5.4, 5.4, 0.8, 0, Math.PI * 2);
+            } else if (control.iconName === "close") {
+                context.moveTo(4, 4);
+                context.lineTo(12, 12);
+                context.moveTo(12, 4);
+                context.lineTo(4, 12);
             } else {
                 context.moveTo(2.5, 13);
                 context.lineTo(2.5, 3.5);

@@ -1,4 +1,5 @@
 #include "backend.h"
+#include "vault.h"
 
 #include <QClipboard>
 #include <QtConcurrent/QtConcurrentRun>
@@ -573,19 +574,39 @@ void Backend::copyAsHtml() {
 QString Backend::renderReadingHtml(const QString &markdown, const QString &linkColor) {
     // md4c, unlike QTextDocument::setMarkdown, passes raw HTML through
     // untouched, so a document written in HTML reads as it would in a browser.
-    const QByteArray input = markdown.toUtf8();
+    // Frontmatter is the note's properties, shown beside the text rather
+    // than in it, and [[wikilinks]] become links read mode can follow.
+    const QByteArray input = markdown.mid(Vault::frontmatterLength(markdown)).toUtf8();
     QByteArray output;
     md_html(input.constData(), static_cast<MD_SIZE>(input.size()),
             [](const MD_CHAR *text, MD_SIZE size, void *userdata) {
                 static_cast<QByteArray *>(userdata)->append(text, static_cast<qsizetype>(size));
             },
-            &output, MD_DIALECT_GITHUB, MD_HTML_FLAG_SKIP_UTF8_BOM);
+            &output, MD_DIALECT_GITHUB | MD_FLAG_WIKILINKS, MD_HTML_FLAG_SKIP_UTF8_BOM);
+    QString body = QString::fromUtf8(output);
+    static const QRegularExpression wikilink(
+        QStringLiteral("<x-wikilink data-target=\"([^\"]*)\">(.*?)</x-wikilink>"),
+        QRegularExpression::DotMatchesEverythingOption);
+    QString linked;
+    qsizetype last = 0;
+    for (QRegularExpressionMatchIterator it = wikilink.globalMatch(body); it.hasNext();) {
+        const QRegularExpressionMatch match = it.next();
+        QString target = match.captured(1);
+        target.replace(QLatin1String("&quot;"), QLatin1String("\""))
+            .replace(QLatin1String("&lt;"), QLatin1String("<"))
+            .replace(QLatin1String("&gt;"), QLatin1String(">"))
+            .replace(QLatin1String("&amp;"), QLatin1String("&"));
+        linked += body.mid(last, match.capturedStart() - last);
+        linked += QStringLiteral("<a href=\"wikilink:%1\">%2</a>")
+                      .arg(QString::fromLatin1(QUrl::toPercentEncoding(target)), match.captured(2));
+        last = match.capturedEnd();
+    }
+    linked += body.mid(last);
 
     QString style;
     if (QColor::isValidColorName(linkColor))
         style = QStringLiteral("<style>a { color: %1; }</style>").arg(linkColor);
-    return QStringLiteral("<html><head>%1</head><body>%2</body></html>")
-        .arg(style, QString::fromUtf8(output));
+    return QStringLiteral("<html><head>%1</head><body>%2</body></html>").arg(style, linked);
 }
 
 QString Backend::readingMarkdown(const QTextDocument &reading) {
@@ -702,6 +723,24 @@ QString Backend::readingMarkdown(const QTextDocument &reading) {
     while (markdown.contains(plus))
         markdown.replace(plus, QStringLiteral("\\1+"));
 
+    // A wikilink read mode showed as a link goes back to being one.
+    static const QRegularExpression wikilink(
+        QStringLiteral("\\[((?:\\\\.|[^\\]\\n])*)\\]\\(<?wikilink:([^)>\\s]*)>?\\)"));
+    QString relinked;
+    qsizetype last = 0;
+    for (QRegularExpressionMatchIterator it = wikilink.globalMatch(markdown); it.hasNext();) {
+        const QRegularExpressionMatch match = it.next();
+        static const QRegularExpression escape(QStringLiteral(R"(\\([!-/:-@\[-`{-~]))"));
+        const QString label = match.captured(1).replace(escape, QStringLiteral("\\1"));
+        const QString target = QUrl::fromPercentEncoding(match.captured(2).toUtf8());
+        relinked += markdown.mid(last, match.capturedStart() - last);
+        relinked += label == target ? QStringLiteral("[[%1]]").arg(target)
+                                    : QStringLiteral("[[%1|%2]]").arg(target, label);
+        last = match.capturedEnd();
+    }
+    relinked += markdown.mid(last);
+    markdown = relinked;
+
     while (markdown.endsWith(QLatin1String("\n\n")))
         markdown.chop(1);
     return markdown;
@@ -712,9 +751,11 @@ QString Backend::readingHtml(const QString &linkColor) const {
 }
 
 QString Backend::markdownFromReading(QQuickTextDocument *reading) const {
+    const QString source = currentDocumentText();
     if (!reading || !reading->textDocument())
-        return currentDocumentText();
-    return readingMarkdown(*reading->textDocument());
+        return source;
+    // Read mode never showed the frontmatter, so it comes back as it was.
+    return source.left(Vault::frontmatterLength(source)) + readingMarkdown(*reading->textDocument());
 }
 
 QString Backend::clipboardUrl() const {

@@ -123,6 +123,16 @@ void PortalFilePicker::openFile(const QString &folder) {
     requestFile(QStringLiteral("OpenFile"), tr("Open File"), options, Action::Open);
 }
 
+void PortalFilePicker::openFolder(const QString &folder) {
+    QVariantMap options;
+    options.insert(QStringLiteral("accept_label"), tr("Open"));
+    options.insert(QStringLiteral("modal"), true);
+    options.insert(QStringLiteral("multiple"), false);
+    options.insert(QStringLiteral("directory"), true);
+    options.insert(QStringLiteral("current_folder"), portalPathBytes(existingFolderOrHome(folder)));
+    requestFile(QStringLiteral("OpenFile"), tr("Open Folder"), options, Action::Folder);
+}
+
 void PortalFilePicker::saveFile(const QUrl &suggestedUrl) {
     const QString fallbackName = tr("Untitled") + QStringLiteral(".md");
     const QFileInfo target(suggestedUrl.isLocalFile()
@@ -257,6 +267,8 @@ void PortalFilePicker::handleResponse(uint response, const QVariantMap &results)
         emit openSelected(url);
     else if (action == Action::Save)
         emit saveSelected(url);
+    else if (action == Action::Folder)
+        emit folderSelected(url);
 }
 
 void PortalFilePicker::clearPending() {

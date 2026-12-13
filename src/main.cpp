@@ -15,6 +15,11 @@
 #include "portalfilepicker.h"
 #include "systemtheme.h"
 #include "translator.h"
+#include "vault.h"
+
+#include <QDir>
+#include <QFileInfo>
+#include <QSettings>
 
 int main(int argc, char *argv[]) {
     // Answered before the application exists, so it needs no display.
@@ -42,6 +47,8 @@ int main(int argc, char *argv[]) {
 
     Backend backend(&app);
     PortalFilePicker filePicker(&app);
+    Vault vault(&app);
+    QObject::connect(&vault, &Vault::statusMessage, &backend, &Backend::setStatus);
     SystemTheme systemTheme(&app);
     backend.setDarkMode(systemTheme.darkMode());
     QObject::connect(&systemTheme, &SystemTheme::darkModeChanged, &backend,
@@ -89,6 +96,23 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty(QStringLiteral("translator"), &translator);
     engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
     engine.rootContext()->setContextProperty(QStringLiteral("filePicker"), &filePicker);
+    engine.rootContext()->setContextProperty(QStringLiteral("vault"), &vault);
+
+    // A folder argument opens as a vault; a file opens inside the Obsidian
+    // vault that holds it, and otherwise the last vault comes back.
+    const QStringList args = app.arguments();
+    const QString argument = args.size() > 1 ? QFileInfo(args.at(1)).absoluteFilePath() : QString();
+    const bool folderArgument = !argument.isEmpty() && QFileInfo(argument).isDir();
+    QString vaultRoot = QSettings().value(QStringLiteral("vault/root")).toString();
+    if (folderArgument)
+        vaultRoot = argument;
+    else if (!argument.isEmpty() && !vault.vaultForFile(argument).isEmpty())
+        vaultRoot = vault.vaultForFile(argument);
+    if (!vaultRoot.isEmpty() && QFileInfo(vaultRoot).isDir())
+        vault.setRoot(vaultRoot);
+    // Main.qml restores the vault's tabs only when nothing was asked for.
+    engine.rootContext()->setContextProperty(QStringLiteral("launchedWithFile"),
+                                             !argument.isEmpty() && !folderArgument);
 
     engine.load(QUrl(QStringLiteral("qrc:/Main.qml")));
     if (engine.rootObjects().isEmpty()) {
@@ -99,8 +123,7 @@ int main(int argc, char *argv[]) {
 
     backend.setParentWindow(qobject_cast<QWindow *>(engine.rootObjects().constFirst()));
 
-    const QStringList args = app.arguments();
-    if (args.size() > 1)
+    if (!argument.isEmpty() && !folderArgument)
         backend.openOrStartFile(QUrl::fromLocalFile(args.at(1)));
 
     return app.exec();

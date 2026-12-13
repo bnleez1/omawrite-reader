@@ -1,0 +1,882 @@
+#include "vault.h"
+
+#include "backend.h"
+
+#include <QCollator>
+#include <QDir>
+#include <QDirIterator>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QQuickTextDocument>
+#include <QRegularExpression>
+#include <QSet>
+#include <QSettings>
+#include <QStringDecoder>
+#include <QTextBlock>
+#include <QTextDocument>
+#include <QUrl>
+#include <QtConcurrent>
+
+#include <algorithm>
+#include <functional>
+
+namespace {
+
+const QString rootSetting = QStringLiteral("vault/root");
+
+// The kinds of file Obsidian lists besides notes.
+bool listedAttachment(const QString &suffix) {
+    static const QSet<QString> kinds = {
+        QStringLiteral("pdf"), QStringLiteral("png"), QStringLiteral("jpg"),
+        QStringLiteral("jpeg"), QStringLiteral("gif"), QStringLiteral("webp"),
+        QStringLiteral("svg"), QStringLiteral("bmp"), QStringLiteral("avif"),
+        QStringLiteral("mp3"), QStringLiteral("m4a"), QStringLiteral("wav"),
+        QStringLiteral("ogg"), QStringLiteral("flac"), QStringLiteral("mp4"),
+        QStringLiteral("webm"), QStringLiteral("mov"), QStringLiteral("canvas"),
+        QStringLiteral("base")};
+    return kinds.contains(suffix);
+}
+
+QString parentRel(const QString &rel) {
+    const int slash = rel.lastIndexOf(QLatin1Char('/'));
+    return slash < 0 ? QString() : rel.left(slash);
+}
+
+QString stripMd(const QString &path) {
+    return path.endsWith(QLatin1String(".md"), Qt::CaseInsensitive) ? path.chopped(3) : path;
+}
+
+QString displayName(const QString &rel, bool markdown) {
+    const QString file = rel.mid(rel.lastIndexOf(QLatin1Char('/')) + 1);
+    return markdown ? stripMd(file) : file;
+}
+
+QString readText(const QString &path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    QByteArray raw = file.readAll();
+    if (raw.startsWith("\xEF\xBB\xBF"))
+        raw.remove(0, 3);
+    raw.replace("\r", "");
+    QStringDecoder decoder(QStringDecoder::Utf8, QStringConverter::Flag::Stateless);
+    return decoder.decode(raw);
+}
+
+// Splits text into lines with the offset each starts at.
+struct Line {
+    int start;
+    QString text;
+};
+
+QList<Line> splitLines(const QString &text) {
+    QList<Line> lines;
+    int start = 0;
+    while (start <= text.size()) {
+        int end = text.indexOf(QLatin1Char('\n'), start);
+        if (end < 0)
+            end = text.size();
+        lines.append({start, text.mid(start, end - start)});
+        start = end + 1;
+    }
+    return lines;
+}
+
+bool fenceLine(const QString &line) {
+    const QString trimmed = line.trimmed();
+    return trimmed.startsWith(QLatin1String("```")) || trimmed.startsWith(QLatin1String("~~~"));
+}
+
+const QRegularExpression &wikilinkPattern() {
+    static const QRegularExpression pattern(QStringLiteral("(!?)\\[\\[([^\\[\\]\\n]+?)\\]\\]"));
+    return pattern;
+}
+
+// The note part of a link's inside: less |alias, #heading and ^block.
+QString linkTarget(const QString &inside) {
+    QString target = inside.section(QLatin1Char('|'), 0, 0);
+    const int hash = target.indexOf(QLatin1Char('#'));
+    if (hash >= 0)
+        target.truncate(hash);
+    const int caret = target.indexOf(QLatin1Char('^'));
+    if (caret >= 0)
+        target.truncate(caret);
+    return target.trimmed();
+}
+
+QString snippet(const QString &line, int at, int length) {
+    const int from = qMax(0, at - 50);
+    const int to = qMin(int(line.size()), at + length + 70);
+    QString text = line.mid(from, to - from).trimmed();
+    if (from > 0)
+        text.prepend(QStringLiteral("…"));
+    if (to < line.size())
+        text.append(QStringLiteral("…"));
+    return text;
+}
+
+QString sanitizedName(QString name) {
+    static const QRegularExpression forbidden(QStringLiteral("[\\\\/:*?\"<>|#^\\[\\]]"));
+    name.replace(forbidden, QStringLiteral(" "));
+    name = name.simplified();
+    if (name.endsWith(QLatin1String(".md"), Qt::CaseInsensitive))
+        name.chop(3);
+    return name;
+}
+
+QString cleanHeading(QString text) {
+    static const QRegularExpression wikilink(QStringLiteral("\\[\\[([^\\]|]*\\|)?([^\\]]*)\\]\\]"));
+    text.replace(wikilink, QStringLiteral("\\2"));
+    static const QRegularExpression mdlink(QStringLiteral("\\[([^\\]]*)\\]\\([^)]*\\)"));
+    text.replace(mdlink, QStringLiteral("\\1"));
+    for (const char *marker : {"**", "__", "~~", "==", "`"})
+        text.remove(QLatin1String(marker));
+    return text.trimmed();
+}
+
+} // namespace
+
+Vault::Vault(QObject *parent)
+    : QObject(parent), m_index(QSharedPointer<const Index>::create()) {
+    m_rescanTimer.setSingleShot(true);
+    m_rescanTimer.setInterval(700);
+    connect(&m_rescanTimer, &QTimer::timeout, this, &Vault::startScan);
+    connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this,
+            [this]() { m_rescanTimer.start(); });
+    connect(&m_scanWatcher, &QFutureWatcher<Index>::finished, this, &Vault::finishScan);
+}
+
+Vault::~Vault() {
+    m_scanWatcher.waitForFinished();
+}
+
+QString Vault::name() const {
+    return m_root.isEmpty() ? QString() : QFileInfo(m_root).fileName();
+}
+
+int Vault::noteCount() const {
+    int count = 0;
+    for (const Note &note : m_index->notes)
+        count += note.markdown ? 1 : 0;
+    return count;
+}
+
+void Vault::setRoot(const QString &path) {
+    const QString cleaned = path.isEmpty() ? QString()
+                                           : QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    if (!cleaned.isEmpty() && !QFileInfo(cleaned).isDir()) {
+        emit statusMessage(tr("%1 is not a folder.").arg(QFileInfo(cleaned).fileName()));
+        return;
+    }
+    if (cleaned == m_root)
+        return;
+    m_root = cleaned;
+    m_index = QSharedPointer<const Index>::create();
+    if (!m_watcher.directories().isEmpty())
+        m_watcher.removePaths(m_watcher.directories());
+    QSettings().setValue(rootSetting, m_root);
+    ++m_revision;
+    emit rootChanged();
+    emit indexChanged();
+    if (!m_root.isEmpty())
+        startScan();
+}
+
+void Vault::close() {
+    setRoot(QString());
+}
+
+QString Vault::vaultForFile(const QString &path) const {
+    QDir dir = QFileInfo(path).absoluteDir();
+    do {
+        if (QFileInfo(dir.filePath(QStringLiteral(".obsidian"))).isDir())
+            return dir.absolutePath();
+    } while (dir.cdUp());
+    return {};
+}
+
+void Vault::rescan() {
+    if (!m_root.isEmpty())
+        m_rescanTimer.start(m_rescanTimer.isActive() ? m_rescanTimer.remainingTime() : 150);
+}
+
+void Vault::startScan() {
+    if (m_root.isEmpty())
+        return;
+    if (m_scanWatcher.isRunning()) {
+        m_rescanPending = true;
+        return;
+    }
+    m_scanRoot = m_root;
+    if (!m_indexing) {
+        m_indexing = true;
+        emit indexingChanged();
+    }
+    const QString root = m_root;
+    const QSharedPointer<const Index> previous = m_index;
+    m_scanWatcher.setFuture(QtConcurrent::run([root, previous]() {
+        return Vault::scan(root, *previous);
+    }));
+}
+
+void Vault::finishScan() {
+    const bool current = m_scanRoot == m_root;
+    if (current) {
+        m_index = QSharedPointer<const Index>::create(m_scanWatcher.result());
+        watchFolders();
+        ++m_revision;
+        emit indexChanged();
+    }
+    if (m_rescanPending || !current) {
+        m_rescanPending = false;
+        startScan();
+        return;
+    }
+    m_indexing = false;
+    emit indexingChanged();
+}
+
+void Vault::watchFolders() {
+    QStringList wanted{m_root};
+    for (const QString &folder : m_index->folders)
+        wanted << m_root + QLatin1Char('/') + folder;
+    const QStringList watched = m_watcher.directories();
+    const QSet<QString> wantedSet(wanted.begin(), wanted.end());
+    const QSet<QString> watchedSet(watched.begin(), watched.end());
+    const QStringList stale = QSet<QString>(watchedSet).subtract(wantedSet).values();
+    const QStringList fresh = QSet<QString>(wantedSet).subtract(watchedSet).values();
+    if (!stale.isEmpty())
+        m_watcher.removePaths(stale);
+    if (!fresh.isEmpty())
+        m_watcher.addPaths(fresh);
+}
+
+Vault::Index Vault::scan(const QString &root, const Index &previous) {
+    Index index;
+    const QDir rootDir(root);
+    // Hidden entries (.obsidian, .trash, .git) are left out, as Obsidian does.
+    QDirIterator it(root, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot,
+                    QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        it.next();
+        const QFileInfo info = it.fileInfo();
+        const QString rel = rootDir.relativeFilePath(info.absoluteFilePath());
+        if (rel.startsWith(QLatin1Char('.')) || rel.contains(QLatin1String("/.")))
+            continue;
+        if (info.isDir()) {
+            index.folders << rel;
+            index.children[parentRel(rel)] << rel;
+            continue;
+        }
+        const QString suffix = info.suffix().toLower();
+        const bool markdown = suffix == QLatin1String("md");
+        if (!markdown && !listedAttachment(suffix))
+            continue;
+
+        Note note;
+        const auto known = previous.notes.constFind(rel);
+        if (known != previous.notes.constEnd()
+            && known->modified == info.lastModified().toMSecsSinceEpoch()
+            && known->size == info.size()) {
+            note = *known;
+        } else {
+            note.rel = rel;
+            note.markdown = markdown;
+            note.name = displayName(rel, markdown);
+            note.modified = info.lastModified().toMSecsSinceEpoch();
+            note.size = info.size();
+            if (markdown) {
+                note.text = readText(info.absoluteFilePath());
+                note.words = Backend::countWords(note.text.mid(frontmatterLength(note.text)));
+                note.links = extractLinks(note.text);
+            }
+        }
+        index.notes.insert(rel, note);
+        index.children[parentRel(rel)] << rel;
+        index.byName[note.name.toLower()] << rel;
+    }
+
+    QCollator collator;
+    collator.setNumericMode(true);
+    collator.setCaseSensitivity(Qt::CaseInsensitive);
+    const QSet<QString> folderSet(index.folders.begin(), index.folders.end());
+    for (auto it = index.children.begin(); it != index.children.end(); ++it) {
+        std::sort(it->begin(), it->end(), [&](const QString &a, const QString &b) {
+            const bool aDir = folderSet.contains(a);
+            const bool bDir = folderSet.contains(b);
+            if (aDir != bDir)
+                return aDir;
+            const auto aNote = index.notes.constFind(a);
+            const auto bNote = index.notes.constFind(b);
+            const QString aName = aNote != index.notes.constEnd() ? aNote->name : a.section('/', -1);
+            const QString bName = bNote != index.notes.constEnd() ? bNote->name : b.section('/', -1);
+            return collator.compare(aName, bName) < 0;
+        });
+    }
+
+    for (const Note &note : std::as_const(index.notes)) {
+        if (!note.markdown)
+            continue;
+        for (QString folder = parentRel(note.rel);; folder = parentRel(folder)) {
+            index.folderWords[folder] += note.words;
+            if (folder.isEmpty())
+                break;
+        }
+        QSet<QString> seen;
+        for (const Link &link : note.links) {
+            const QString target = resolveIn(index, link.target, note.rel);
+            if (!target.isEmpty() && target != note.rel && !seen.contains(target)) {
+                seen.insert(target);
+                index.backlinks[target] << note.rel;
+            }
+        }
+    }
+    return index;
+}
+
+int Vault::frontmatterLength(const QString &text) {
+    if (!text.startsWith(QLatin1String("---")))
+        return 0;
+    int lineEnd = text.indexOf(QLatin1Char('\n'));
+    if (lineEnd < 0 || text.left(lineEnd).trimmed() != QLatin1String("---"))
+        return 0;
+    int start = lineEnd + 1;
+    while (start <= text.size()) {
+        int end = text.indexOf(QLatin1Char('\n'), start);
+        if (end < 0)
+            end = text.size();
+        const QString line = text.mid(start, end - start).trimmed();
+        if (line == QLatin1String("---") || line == QLatin1String("..."))
+            return qMin(int(text.size()), end + 1);
+        start = end + 1;
+    }
+    return 0;
+}
+
+QList<Vault::Link> Vault::extractLinks(const QString &text) {
+    QList<Link> links;
+    static const QRegularExpression inlineCode(QStringLiteral("`[^`\\n]*`"));
+    static const QRegularExpression markdownLink(
+        QStringLiteral("(!?)\\[[^\\]\\n]*\\]\\(<?([^)>\\s]+)>?\\)"));
+    bool inFence = false;
+    for (const Line &line : splitLines(text)) {
+        if (fenceLine(line.text)) {
+            inFence = !inFence;
+            continue;
+        }
+        if (inFence || (!line.text.contains(QLatin1Char('[')) ))
+            continue;
+        QString prose = line.text;
+        prose.replace(inlineCode, QStringLiteral(" "));
+        QRegularExpressionMatchIterator wiki = wikilinkPattern().globalMatch(prose);
+        while (wiki.hasNext()) {
+            const QRegularExpressionMatch match = wiki.next();
+            links.append({linkTarget(match.captured(2)), !match.captured(1).isEmpty()});
+        }
+        QRegularExpressionMatchIterator md = markdownLink.globalMatch(prose);
+        while (md.hasNext()) {
+            const QRegularExpressionMatch match = md.next();
+            const QString destination = QUrl::fromPercentEncoding(match.captured(2).toUtf8());
+            if (destination.contains(QLatin1String("://")) || destination.startsWith(QLatin1Char('#'))
+                || destination.startsWith(QLatin1String("mailto:")))
+                continue;
+            links.append({linkTarget(destination), !match.captured(1).isEmpty()});
+        }
+    }
+    return links;
+}
+
+QString Vault::resolveIn(const Index &index, const QString &target, const QString &fromRel) {
+    QString wanted = target.trimmed();
+    while (wanted.startsWith(QLatin1String("./")) || wanted.startsWith(QLatin1String("../")))
+        wanted = wanted.mid(wanted.indexOf(QLatin1Char('/')) + 1);
+    if (wanted.startsWith(QLatin1Char('/')))
+        wanted = wanted.mid(1);
+    if (wanted.isEmpty())
+        return fromRel;
+    const QString lower = wanted.toLower();
+    const QString stem = stripMd(lower);
+    const QString fromFolder = parentRel(fromRel).toLower();
+
+    QStringList candidates;
+    if (!stem.contains(QLatin1Char('/'))) {
+        candidates = index.byName.value(stem);
+        // A note named for its own extension wins; an attachment is named whole.
+        QStringList notes;
+        for (const QString &rel : std::as_const(candidates))
+            if (index.notes.value(rel).markdown)
+                notes << rel;
+        if (!notes.isEmpty())
+            candidates = notes;
+        else if (candidates.isEmpty())
+            candidates = index.byName.value(lower);
+    } else {
+        for (const Note &note : index.notes) {
+            const QString rel = note.markdown ? stripMd(note.rel).toLower() : note.rel.toLower();
+            const QString want = note.markdown ? stem : lower;
+            if (rel == want || rel.endsWith(QLatin1Char('/') + want))
+                candidates << note.rel;
+        }
+    }
+    if (candidates.isEmpty())
+        return {};
+    std::sort(candidates.begin(), candidates.end(), [&](const QString &a, const QString &b) {
+        const bool aHere = parentRel(a).toLower() == fromFolder;
+        const bool bHere = parentRel(b).toLower() == fromFolder;
+        if (aHere != bHere)
+            return aHere;
+        if (a.size() != b.size())
+            return a.size() < b.size();
+        return a < b;
+    });
+    return candidates.constFirst();
+}
+
+QString Vault::absolutePath(const QString &rel) const {
+    if (m_root.isEmpty())
+        return {};
+    return rel.isEmpty() ? m_root : m_root + QLatin1Char('/') + rel;
+}
+
+QString Vault::relativePath(const QString &absolute) const {
+    if (!contains(absolute))
+        return {};
+    return QDir(m_root).relativeFilePath(QDir::cleanPath(absolute));
+}
+
+bool Vault::contains(const QString &absolute) const {
+    return !m_root.isEmpty() && QDir::cleanPath(absolute).startsWith(m_root + QLatin1Char('/'));
+}
+
+QVariantMap Vault::noteRow(const Note &note) const {
+    return {{QStringLiteral("path"), note.rel},
+            {QStringLiteral("absolute"), absolutePath(note.rel)},
+            {QStringLiteral("name"), note.name},
+            {QStringLiteral("folder"), parentRel(note.rel)},
+            {QStringLiteral("words"), note.words},
+            {QStringLiteral("markdown"), note.markdown}};
+}
+
+QVariantList Vault::treeRows(const QStringList &expanded) const {
+    QVariantList rows;
+    const QSet<QString> open(expanded.begin(), expanded.end());
+    const QSet<QString> folders(m_index->folders.begin(), m_index->folders.end());
+    std::function<void(const QString &, int)> walk = [&](const QString &folder, int depth) {
+        for (const QString &rel : m_index->children.value(folder)) {
+            if (folders.contains(rel)) {
+                const bool isOpen = open.contains(rel);
+                rows.append(QVariantMap{{QStringLiteral("path"), rel},
+                                        {QStringLiteral("name"), rel.section('/', -1)},
+                                        {QStringLiteral("depth"), depth},
+                                        {QStringLiteral("folder"), true},
+                                        {QStringLiteral("expanded"), isOpen},
+                                        {QStringLiteral("words"), m_index->folderWords.value(rel)}});
+                if (isOpen)
+                    walk(rel, depth + 1);
+            } else {
+                QVariantMap row = noteRow(m_index->notes.value(rel));
+                row.insert(QStringLiteral("depth"), depth);
+                row.insert(QStringLiteral("folder"), false);
+                rows.append(row);
+            }
+        }
+    };
+    walk(QString(), 0);
+    return rows;
+}
+
+QStringList Vault::ancestors(const QString &rel) const {
+    QStringList folders;
+    for (QString folder = parentRel(rel); !folder.isEmpty(); folder = parentRel(folder))
+        folders.prepend(folder);
+    return folders;
+}
+
+int Vault::fuzzyScore(const QString &candidate, const QString &query) {
+    if (query.isEmpty())
+        return 0;
+    const QString text = candidate.toLower();
+    const QString wanted = query.toLower();
+    if (text == wanted)
+        return 1000;
+    int score = text.startsWith(wanted) ? 300 : (text.contains(wanted) ? 150 : 0);
+    int position = 0;
+    int previous = -2;
+    for (const QChar c : wanted) {
+        if (c.isSpace())
+            continue;
+        const int found = text.indexOf(c, position);
+        if (found < 0)
+            return -1;
+        score += 10;
+        if (found == previous + 1)
+            score += 15;
+        if (found == 0 || !text.at(found - 1).isLetterOrNumber())
+            score += 20;
+        score -= qMin(10, found - position);
+        previous = found;
+        position = found + 1;
+    }
+    return score - text.size() / 4;
+}
+
+QVariantList Vault::quickSwitch(const QString &query, int limit) const {
+    struct Scored {
+        int score;
+        const Note *note;
+    };
+    QList<Scored> scored;
+    const QString wanted = query.trimmed();
+    for (const Note &note : m_index->notes) {
+        int score;
+        if (wanted.isEmpty()) {
+            if (!note.markdown)
+                continue;
+            score = 0;
+        } else {
+            score = fuzzyScore(note.name, wanted);
+            const int pathScore = fuzzyScore(stripMd(note.rel), wanted);
+            if (pathScore >= 0)
+                score = qMax(score, pathScore - 40);
+            if (score < 0)
+                continue;
+            if (!note.markdown)
+                score -= 25;
+        }
+        scored.append({score, &note});
+    }
+    std::sort(scored.begin(), scored.end(), [&](const Scored &a, const Scored &b) {
+        if (wanted.isEmpty())
+            return a.note->modified > b.note->modified;
+        if (a.score != b.score)
+            return a.score > b.score;
+        return a.note->rel < b.note->rel;
+    });
+    QVariantList rows;
+    for (const Scored &item : std::as_const(scored)) {
+        if (rows.size() >= limit)
+            break;
+        rows.append(noteRow(*item.note));
+    }
+    return rows;
+}
+
+QVariantList Vault::linkCompletions(const QString &query, int limit) const {
+    const QVariantList matches = quickSwitch(query, limit);
+    QVariantList rows;
+    for (QVariant row : matches) {
+        QVariantMap map = row.toMap();
+        const QString name = map.value(QStringLiteral("name")).toString();
+        const bool markdown = map.value(QStringLiteral("markdown")).toBool();
+        const QString rel = map.value(QStringLiteral("path")).toString();
+        const bool unique = m_index->byName.value(name.toLower()).size() <= 1;
+        map.insert(QStringLiteral("insert"), unique ? name : (markdown ? stripMd(rel) : rel));
+        rows.append(map);
+    }
+    return rows;
+}
+
+QVariantList Vault::search(const QString &query, int limit) const {
+    QStringList terms;
+    static const QRegularExpression termPattern(QStringLiteral("\"([^\"]+)\"|(\\S+)"));
+    QRegularExpressionMatchIterator it = termPattern.globalMatch(query);
+    while (it.hasNext()) {
+        const QRegularExpressionMatch match = it.next();
+        terms << (match.capturedStart(1) >= 0 ? match.captured(1) : match.captured(2));
+    }
+    if (terms.isEmpty())
+        return {};
+
+    struct Hit {
+        const Note *note;
+        bool nameMatch;
+        int count;
+    };
+    QList<Hit> hits;
+    for (const Note &note : m_index->notes) {
+        if (!note.markdown)
+            continue;
+        bool all = true;
+        bool nameMatch = true;
+        for (const QString &term : std::as_const(terms)) {
+            const bool inName = note.name.contains(term, Qt::CaseInsensitive);
+            nameMatch = nameMatch && inName;
+            if (!inName && !note.text.contains(term, Qt::CaseInsensitive)) {
+                all = false;
+                break;
+            }
+        }
+        if (all)
+            hits.append({&note, nameMatch, int(note.text.count(terms.constFirst(), Qt::CaseInsensitive))});
+    }
+    std::sort(hits.begin(), hits.end(), [](const Hit &a, const Hit &b) {
+        if (a.nameMatch != b.nameMatch)
+            return a.nameMatch;
+        if (a.count != b.count)
+            return a.count > b.count;
+        return a.note->rel < b.note->rel;
+    });
+
+    QVariantList rows;
+    for (const Hit &hit : std::as_const(hits)) {
+        if (rows.size() >= limit)
+            break;
+        QVariantMap row = noteRow(*hit.note);
+        QVariantList snippets;
+        int lineNumber = 0;
+        for (const Line &line : splitLines(hit.note->text)) {
+            ++lineNumber;
+            if (snippets.size() >= 3)
+                break;
+            for (const QString &term : std::as_const(terms)) {
+                const int at = line.text.indexOf(term, 0, Qt::CaseInsensitive);
+                if (at < 0)
+                    continue;
+                snippets.append(QVariantMap{{QStringLiteral("line"), lineNumber},
+                                            {QStringLiteral("text"), snippet(line.text, at, term.size())},
+                                            {QStringLiteral("position"), line.start + at},
+                                            {QStringLiteral("length"), int(term.size())}});
+                break;
+            }
+        }
+        row.insert(QStringLiteral("count"), hit.count);
+        row.insert(QStringLiteral("snippets"), snippets);
+        rows.append(row);
+    }
+    return rows;
+}
+
+QString Vault::resolve(const QString &target, const QString &fromAbsolute) const {
+    const QString rel = resolveIn(*m_index, linkTarget(target), relativePath(fromAbsolute));
+    return rel.isEmpty() ? QString() : absolutePath(rel);
+}
+
+QVariantList Vault::backlinks(const QString &absolute) const {
+    const QString rel = relativePath(absolute);
+    if (rel.isEmpty())
+        return {};
+    QVariantList rows;
+    QStringList sources = m_index->backlinks.value(rel);
+    std::sort(sources.begin(), sources.end());
+    for (const QString &source : std::as_const(sources)) {
+        const Note note = m_index->notes.value(source);
+        QVariantMap row = noteRow(note);
+        QVariantList snippets;
+        int lineNumber = 0;
+        for (const Line &line : splitLines(note.text)) {
+            ++lineNumber;
+            if (snippets.size() >= 3)
+                break;
+            QRegularExpressionMatchIterator wiki = wikilinkPattern().globalMatch(line.text);
+            while (wiki.hasNext()) {
+                const QRegularExpressionMatch match = wiki.next();
+                if (resolveIn(*m_index, linkTarget(match.captured(2)), source) == rel) {
+                    snippets.append(QVariantMap{
+                        {QStringLiteral("line"), lineNumber},
+                        {QStringLiteral("text"), snippet(line.text, int(match.capturedStart()),
+                                                         int(match.capturedLength()))},
+                        {QStringLiteral("position"), line.start + int(match.capturedStart())},
+                        {QStringLiteral("length"), int(match.capturedLength())}});
+                    break;
+                }
+            }
+        }
+        row.insert(QStringLiteral("snippets"), snippets);
+        rows.append(row);
+    }
+    return rows;
+}
+
+int Vault::backlinkCount(const QString &absolute) const {
+    const QString rel = relativePath(absolute);
+    return rel.isEmpty() ? 0 : int(m_index->backlinks.value(rel).size());
+}
+
+QVariantList Vault::outgoingLinks(const QString &text, const QString &fromAbsolute) const {
+    QVariantList rows;
+    QSet<QString> seen;
+    const QString fromRel = relativePath(fromAbsolute);
+    for (const Link &link : extractLinks(text)) {
+        if (link.target.isEmpty() || seen.contains(link.target.toLower()))
+            continue;
+        seen.insert(link.target.toLower());
+        const QString rel = m_root.isEmpty() ? QString() : resolveIn(*m_index, link.target, fromRel);
+        rows.append(QVariantMap{{QStringLiteral("target"), link.target},
+                                {QStringLiteral("absolute"), rel.isEmpty() ? QString() : absolutePath(rel)},
+                                {QStringLiteral("exists"), !rel.isEmpty()},
+                                {QStringLiteral("embed"), link.embed}});
+    }
+    return rows;
+}
+
+QString Vault::newNotePath(const QString &requestedName, const QString &fromAbsolute) const {
+    if (m_root.isEmpty())
+        return {};
+    QString folder = m_root;
+    QFile settings(m_root + QStringLiteral("/.obsidian/app.json"));
+    if (settings.open(QIODevice::ReadOnly)) {
+        const QJsonObject app = QJsonDocument::fromJson(settings.readAll()).object();
+        const QString location = app.value(QStringLiteral("newFileLocation")).toString();
+        if (location == QLatin1String("current") && contains(fromAbsolute))
+            folder = QFileInfo(fromAbsolute).absolutePath();
+        else if (location == QLatin1String("folder")) {
+            const QString configured = app.value(QStringLiteral("newFileFolderPath")).toString();
+            if (!configured.isEmpty())
+                folder = QDir::cleanPath(m_root + QLatin1Char('/') + configured);
+        }
+    }
+    QString name = sanitizedName(requestedName);
+    if (name.contains(QLatin1Char('/')))
+        name = name.section(QLatin1Char('/'), -1);
+    if (name.isEmpty())
+        name = tr("Untitled");
+    QString path = folder + QLatin1Char('/') + name + QStringLiteral(".md");
+    for (int n = 1; QFileInfo::exists(path); ++n)
+        path = folder + QLatin1Char('/') + name + QStringLiteral(" %1.md").arg(n);
+    return path;
+}
+
+QString Vault::createNote(const QString &absolute) {
+    if (absolute.isEmpty())
+        return {};
+    if (QFileInfo::exists(absolute))
+        return absolute;
+    QDir().mkpath(QFileInfo(absolute).absolutePath());
+    QFile file(absolute);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+        emit statusMessage(tr("Could not create %1.").arg(QFileInfo(absolute).fileName()));
+        return {};
+    }
+    file.close();
+    rescan();
+    return absolute;
+}
+
+QString Vault::createFolder(const QString &parent, const QString &requestedName) {
+    const QString name = sanitizedName(requestedName);
+    if (m_root.isEmpty() || name.isEmpty())
+        return {};
+    const QString rel = parent.isEmpty() ? name : parent + QLatin1Char('/') + name;
+    if (!QDir().mkpath(absolutePath(rel))) {
+        emit statusMessage(tr("Could not create %1.").arg(name));
+        return {};
+    }
+    rescan();
+    return rel;
+}
+
+bool Vault::moveToTrash(const QString &rel) {
+    if (rel.isEmpty() || m_root.isEmpty())
+        return false;
+    const QString path = absolutePath(rel);
+    if (!QFile::moveToTrash(path)) {
+        emit statusMessage(tr("Could not move %1 to the trash.").arg(rel.section('/', -1)));
+        return false;
+    }
+    emit statusMessage(tr("Moved %1 to the trash.").arg(rel.section('/', -1)));
+    rescan();
+    return true;
+}
+
+QVariantList Vault::outline(const QString &text) {
+    QVariantList headings;
+    static const QRegularExpression heading(QStringLiteral("^ {0,3}(#{1,6})[ \\t]+(.*?)(?:[ \\t]+#+)?[ \\t]*$"));
+    const int skip = frontmatterLength(text);
+    bool inFence = false;
+    for (const Line &line : splitLines(text)) {
+        if (line.start < skip)
+            continue;
+        if (fenceLine(line.text)) {
+            inFence = !inFence;
+            continue;
+        }
+        if (inFence || !line.text.contains(QLatin1Char('#')))
+            continue;
+        const QRegularExpressionMatch match = heading.match(line.text);
+        if (!match.hasMatch() || match.captured(2).trimmed().isEmpty())
+            continue;
+        headings.append(QVariantMap{{QStringLiteral("level"), int(match.capturedLength(1))},
+                                    {QStringLiteral("text"), cleanHeading(match.captured(2))},
+                                    {QStringLiteral("position"), line.start}});
+    }
+    return headings;
+}
+
+QVariantList Vault::properties(const QString &text) {
+    const int length = frontmatterLength(text);
+    if (length == 0)
+        return {};
+    QList<Line> lines = splitLines(text.left(length));
+    QVariantList rows;
+    QVariantMap current;
+    QStringList items;
+    const auto unquote = [](QString value) {
+        value = value.trimmed();
+        if (value.size() >= 2
+            && ((value.startsWith(QLatin1Char('"')) && value.endsWith(QLatin1Char('"')))
+                || (value.startsWith(QLatin1Char('\'')) && value.endsWith(QLatin1Char('\'')))))
+            value = value.mid(1, value.size() - 2);
+        return value;
+    };
+    const auto flush = [&]() {
+        if (current.isEmpty())
+            return;
+        if (!items.isEmpty()) {
+            current.insert(QStringLiteral("items"), items);
+            current.insert(QStringLiteral("value"), items.join(QStringLiteral(", ")));
+        }
+        rows.append(current);
+        current.clear();
+        items.clear();
+    };
+    static const QRegularExpression keyValue(QStringLiteral("^([^\\s:#-][^:]*):(?:\\s+(.*))?$"));
+    static const QRegularExpression listItem(QStringLiteral("^\\s*-\\s+(.*)$"));
+    for (int i = 1; i + 1 < lines.size(); ++i) {
+        const QString line = lines.at(i).text;
+        const QString trimmed = line.trimmed();
+        if (trimmed == QLatin1String("---") || trimmed == QLatin1String("..."))
+            break;
+        if (trimmed.isEmpty() || trimmed.startsWith(QLatin1Char('#')))
+            continue;
+        const QRegularExpressionMatch item = listItem.match(line);
+        if (item.hasMatch() && !current.isEmpty()) {
+            items << unquote(item.captured(1));
+            continue;
+        }
+        const QRegularExpressionMatch pair = keyValue.match(line);
+        if (!pair.hasMatch())
+            continue;
+        flush();
+        QString value = pair.captured(2).trimmed();
+        current.insert(QStringLiteral("key"), pair.captured(1).trimmed());
+        if (value.startsWith(QLatin1Char('[')) && value.endsWith(QLatin1Char(']'))
+            && !value.startsWith(QLatin1String("[["))) {
+            for (const QString &part : value.mid(1, value.size() - 2).split(QLatin1Char(',')))
+                if (!part.trimmed().isEmpty())
+                    items << unquote(part);
+        }
+        current.insert(QStringLiteral("value"), unquote(value));
+    }
+    flush();
+    return rows;
+}
+
+int Vault::readerHeadingPosition(QObject *quickTextDocument, int index, const QString &text) {
+    auto *quick = qobject_cast<QQuickTextDocument *>(quickTextDocument);
+    if (!quick || !quick->textDocument())
+        return -1;
+    int count = 0;
+    int byIndex = -1;
+    const QString wanted = text.simplified();
+    for (QTextBlock block = quick->textDocument()->begin(); block.isValid(); block = block.next()) {
+        if (block.blockFormat().headingLevel() <= 0)
+            continue;
+        if (!wanted.isEmpty() && block.text().simplified() == wanted)
+            return block.position();
+        if (count++ == index)
+            byIndex = block.position();
+    }
+    return byIndex;
+}

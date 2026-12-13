@@ -708,6 +708,26 @@ QList<MarkdownHighlighter::InlineMarkup> MarkdownHighlighter::inlineMarkup(
         }
     }
 
+    // [[Note]] and [[Note|shown text]], as Obsidian links notes. Only the
+    // shown text stays visible away from the caret.
+    if (hasBracket && remaining.contains(QLatin1String("[["))) {
+        static const QRegularExpression wikiRe(QStringLiteral("\\[\\[([^\\[\\]\\n]+?)\\]\\]"));
+        QRegularExpressionMatchIterator wikiMatches = wikiRe.globalMatch(remaining);
+        while (wikiMatches.hasNext()) {
+            const QRegularExpressionMatch match = wikiMatches.next();
+            const Span whole = span(match, 0);
+            const Span inside = span(match, 1);
+            const int pipe = match.captured(1).indexOf(QLatin1Char('|'));
+            const int contentStart = pipe >= 0 ? inside.start + pipe + 1 : inside.start;
+            const int contentEnd = inside.start + inside.length;
+            if (contentEnd <= contentStart)
+                continue;
+            append({InlineKind::WikiLink, {contentStart, contentEnd - contentStart},
+                    {{whole.start, contentStart - whole.start}, {contentEnd, 2}},
+                    {inside.start, pipe >= 0 ? pipe : inside.length}});
+        }
+    }
+
     return markup;
 }
 
@@ -717,11 +737,13 @@ QString MarkdownHighlighter::linkUrlAt(const QString &text, int position) {
 
     const QList<InlineMarkup> markup = inlineMarkup(text);
     for (const InlineMarkup &item : markup) {
-        if (item.kind != InlineKind::Link
+        if ((item.kind != InlineKind::Link && item.kind != InlineKind::WikiLink)
                 || position < item.content.start
                 || position >= item.content.start + item.content.length) {
             continue;
         }
+        if (item.kind == InlineKind::WikiLink)
+            return QStringLiteral("wikilink:") + text.mid(item.destination.start, item.destination.length);
         // Markdown escapes punctuation in a destination, as the editor does
         // for parentheses; show the URL itself.
         static const QRegularExpression escapedPunctuation(

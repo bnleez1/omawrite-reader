@@ -296,6 +296,7 @@ Vault::Index Vault::scan(const QString &root, const Index &previous) {
         index.notes.insert(rel, note);
         index.children[parentRel(rel)] << rel;
         index.byName[note.name.toLower()] << rel;
+        index.byPath.insert((markdown ? stripMd(rel) : rel).toLower(), rel);
     }
 
     QCollator collator;
@@ -333,6 +334,8 @@ Vault::Index Vault::scan(const QString &root, const Index &previous) {
             }
         }
     }
+    for (auto it = index.backlinks.begin(); it != index.backlinks.end(); ++it)
+        std::sort(it->begin(), it->end());
     return index;
 }
 
@@ -359,7 +362,7 @@ QList<Vault::Link> Vault::extractLinks(const QString &text) {
     QList<Link> links;
     static const QRegularExpression inlineCode(QStringLiteral("`[^`\\n]*`"));
     static const QRegularExpression markdownLink(
-        QStringLiteral("(!?)\\[[^\\]\\n]*\\]\\(<?([^)>\\s]+)>?\\)"));
+        QStringLiteral("(!?)\\[[^\\]\\n]*\\]\\((?:<([^>\\n]+)>|((?:[^()\\s]|\\([^()\\s]*\\))+))(?:\\s+\"[^\"]*\")?\\)"));
     bool inFence = false;
     for (const Line &line : splitLines(text)) {
         if (fenceLine(line.text)) {
@@ -378,7 +381,8 @@ QList<Vault::Link> Vault::extractLinks(const QString &text) {
         QRegularExpressionMatchIterator md = markdownLink.globalMatch(prose);
         while (md.hasNext()) {
             const QRegularExpressionMatch match = md.next();
-            const QString destination = QUrl::fromPercentEncoding(match.captured(2).toUtf8());
+            const QString raw = match.capturedStart(2) >= 0 ? match.captured(2) : match.captured(3);
+            const QString destination = QUrl::fromPercentEncoding(raw.toUtf8());
             if (destination.contains(QLatin1String("://")) || destination.startsWith(QLatin1Char('#'))
                 || destination.startsWith(QLatin1String("mailto:")))
                 continue;
@@ -389,6 +393,16 @@ QList<Vault::Link> Vault::extractLinks(const QString &text) {
 }
 
 QString Vault::resolveIn(const Index &index, const QString &target, const QString &fromRel) {
+    // A relative path first means what it says from the linking note's folder.
+    if (target.startsWith(QLatin1String("./")) || target.startsWith(QLatin1String("../"))) {
+        const QString joined = QDir::cleanPath(parentRel(fromRel) + QLatin1Char('/') + target.trimmed());
+        if (!joined.startsWith(QLatin1String(".."))) {
+            const QString key = joined.toLower();
+            const QString found = index.byPath.value(stripMd(key), index.byPath.value(key));
+            if (!found.isEmpty())
+                return found;
+        }
+    }
     QString wanted = target.trimmed();
     while (wanted.startsWith(QLatin1String("./")) || wanted.startsWith(QLatin1String("../")))
         wanted = wanted.mid(wanted.indexOf(QLatin1Char('/')) + 1);
@@ -413,12 +427,28 @@ QString Vault::resolveIn(const Index &index, const QString &target, const QStrin
         else if (candidates.isEmpty())
             candidates = index.byName.value(lower);
     } else {
-        for (const Note &note : index.notes) {
-            const QString rel = note.markdown ? stripMd(note.rel).toLower() : note.rel.toLower();
-            const QString want = note.markdown ? stem : lower;
-            if (rel == want || rel.endsWith(QLatin1Char('/') + want))
-                candidates << note.rel;
+        // A path names one note from the vault's top, or ends the path of one.
+        for (const QString &want : {stem, lower}) {
+            const QString exact = index.byPath.value(want);
+            if (!exact.isEmpty())
+                return exact;
         }
+        const QString last = stem.section(QLatin1Char('/'), -1);
+        for (const QString &key : {last, lower.section(QLatin1Char('/'), -1)}) {
+            for (const QString &rel : index.byName.value(key)) {
+                const QString path = index.notes.value(rel).markdown ? stripMd(rel).toLower() : rel.toLower();
+                if (path.endsWith(QLatin1Char('/') + stem) || path.endsWith(QLatin1Char('/') + lower))
+                    candidates << rel;
+            }
+            if (!candidates.isEmpty())
+                break;
+        }
+        // A path that no longer holds the note (the folders were moved since)
+        // still finds it by name.
+        if (candidates.isEmpty())
+            candidates = index.byName.value(last);
+        if (candidates.isEmpty())
+            candidates = index.byName.value(lower.section(QLatin1Char('/'), -1));
     }
     if (candidates.isEmpty())
         return {};
@@ -736,6 +766,31 @@ QString Vault::newNotePath(const QString &requestedName, const QString &fromAbso
     for (int n = 1; QFileInfo::exists(path); ++n)
         path = folder + QLatin1Char('/') + name + QStringLiteral(" %1.md").arg(n);
     return path;
+}
+
+QString Vault::notePathIn(const QString &folderRel, const QString &requestedName) const {
+    if (m_root.isEmpty())
+        return {};
+    QString name = sanitizedName(requestedName);
+    if (name.isEmpty())
+        name = tr("Untitled");
+    const QString folder = absolutePath(folderRel);
+    QString path = folder + QLatin1Char('/') + name + QStringLiteral(".md");
+    for (int n = 1; QFileInfo::exists(path); ++n)
+        path = folder + QLatin1Char('/') + name + QStringLiteral(" %1.md").arg(n);
+    return path;
+}
+
+bool Vault::fileExists(const QString &absolute) const {
+    return !absolute.isEmpty() && QFileInfo(absolute).isFile();
+}
+
+QVariant Vault::setting(const QString &key, const QVariant &fallback) const {
+    return QSettings().value(QStringLiteral("vaultLayout/") + key, fallback);
+}
+
+void Vault::setSetting(const QString &key, const QVariant &value) {
+    QSettings().setValue(QStringLiteral("vaultLayout/") + key, value);
 }
 
 QString Vault::createNote(const QString &absolute) {

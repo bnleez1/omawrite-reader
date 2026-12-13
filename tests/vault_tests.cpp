@@ -1,0 +1,358 @@
+#include <QDir>
+#include <QFile>
+#include <QQmlComponent>
+#include <QQmlContext>
+#include <QQmlEngine>
+#include <QQuickItem>
+#include <QQuickStyle>
+#include <QQuickTextDocument>
+#include <QQuickWindow>
+#include <QSettings>
+#include <QSignalSpy>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QTextDocument>
+#include <QtTest>
+
+#include "backend.h"
+#include "markdownhighlighter.h"
+#include "vault.h"
+
+// The vault features of this fork: a folder of notes, its index, [[links]]
+// and the window's tabs, sidebars and switcher.
+class VaultTest : public QObject {
+    Q_OBJECT
+
+    static void write(const QString &path, const QByteArray &contents) {
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(contents);
+    }
+
+    // A small vault like an Obsidian one.
+    void makeVault(const QString &root) {
+        QDir().mkpath(root + "/.obsidian");
+        write(root + "/.obsidian/app.json", R"({"newFileLocation":"folder","newFileFolderPath":"Inbox"})");
+        write(root + "/Notes/Alpha.md",
+              "---\ntags: [writing, grammar]\nstatus: draft\naliases:\n  - First\n  - \"One\"\n---\n"
+              "# Alpha\nLinks to [[Beta]] and [[Gamma|the third]] and [[Missing note]].\n"
+              "## Section two\nSome text about clauses.\n```\n[[Not a link]]\n# not a heading\n```\n");
+        write(root + "/Inbox/Beta.md", "# Beta\nBack to [[Alpha#Section two]] and `[[Code]]`.\n");
+        write(root + "/Gamma.md", "# Gamma\nNothing but clauses. See [Alpha](Notes/Alpha.md).\n");
+        write(root + "/Notes/Gamma.md", "A second Gamma, beside Alpha.\n");
+        write(root + "/Notes/picture.png", "png");
+        write(root + "/.trash/Old.md", "hidden\n");
+        write(root + "/Notes/10 Ten.md", "ten\n");
+        write(root + "/Notes/9 Nine.md", "nine\n");
+    }
+
+    static void type(QWindow *window, const QString &text) {
+        for (const QChar c : text)
+            QTest::keyClick(window, c.toLatin1());
+    }
+
+    static QStringList names(const QVariantList &rows) {
+        QStringList result;
+        for (const QVariant &row : rows)
+            result << row.toMap().value("name").toString();
+        return result;
+    }
+
+private slots:
+    void initTestCase() {
+        QStandardPaths::setTestModeEnabled(true);
+        QVERIFY(m_settings.isValid());
+        QQuickStyle::setStyle(QStringLiteral("Material"));
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settings.path());
+    }
+
+    void findsFrontmatterAndProperties() {
+        const QString note = "---\ntags: [a, \"b c\"]\ntitle: 'Hello: world'\nlist:\n  - one\n  - two\nempty:\n---\nBody\n";
+        QCOMPARE(Vault::frontmatterLength(note), note.indexOf("Body"));
+        QCOMPARE(Vault::frontmatterLength("# Title\n---\n"), 0);
+        QCOMPARE(Vault::frontmatterLength("---\nnever closed\n"), 0);
+        const QVariantList properties = Vault::properties(note);
+        QCOMPARE(properties.size(), 4);
+        QCOMPARE(properties.at(0).toMap().value("items").toStringList(), (QStringList{"a", "b c"}));
+        QCOMPARE(properties.at(1).toMap().value("value").toString(), QString("Hello: world"));
+        QCOMPARE(properties.at(2).toMap().value("items").toStringList(), (QStringList{"one", "two"}));
+        QCOMPARE(properties.at(3).toMap().value("key").toString(), QString("empty"));
+        QVERIFY(Vault::properties("No frontmatter").isEmpty());
+    }
+
+    void extractsLinksOutsideCode() {
+        const QList<Vault::Link> links = Vault::extractLinks(
+            "[[One]] ![[pic.png]] [[Two#Head|shown]] `[[Code]]`\n```\n[[Fenced]]\n```\n"
+            "[md](Three.md) [web](https://example.com) [[Four^block]] "
+            "[p](<Five (2).md>) [q](Six%20(3).md)");
+        QStringList targets;
+        for (const Vault::Link &link : links)
+            targets << link.target;
+        QCOMPARE(targets, (QStringList{"One", "pic.png", "Two", "Four", "Three.md", "Five (2).md", "Six (3).md"}));
+        QVERIFY(links.at(1).embed);
+    }
+
+    void outlinesHeadingsOutsideFences() {
+        const QVariantList outline = Vault::outline(
+            "---\ntitle: x\n---\n# One **bold**\ntext\n```\n# not\n```\n### Three [[Link|shown]] ##\n#hashtag\n");
+        QCOMPARE(outline.size(), 2);
+        QCOMPARE(outline.at(0).toMap().value("text").toString(), QString("One bold"));
+        QCOMPARE(outline.at(0).toMap().value("position").toInt(), 17);
+        QCOMPARE(outline.at(1).toMap().value("level").toInt(), 3);
+        QCOMPARE(outline.at(1).toMap().value("text").toString(), QString("Three shown"));
+    }
+
+    void scansTreeWordsAndBacklinks() {
+        QTemporaryDir dir;
+        makeVault(dir.path());
+        const Vault::Index index = Vault::scan(dir.path(), {});
+        QVERIFY(!index.notes.contains(".trash/Old.md"));
+        QVERIFY(!index.notes.contains(".obsidian/app.json"));
+        QVERIFY(index.notes.contains("Notes/picture.png"));
+        // Folders first, then names in natural order.
+        QCOMPARE(index.children.value(""), (QStringList{"Inbox", "Notes", "Gamma.md"}));
+        QCOMPARE(index.children.value("Notes").mid(0, 2), (QStringList{"Notes/9 Nine.md", "Notes/10 Ten.md"}));
+        // Words leave the frontmatter out and add up through the folders.
+        QCOMPARE(index.notes.value("Notes/Alpha.md").words,
+                 Backend::countWords(index.notes.value("Notes/Alpha.md").text.mid(
+                     Vault::frontmatterLength(index.notes.value("Notes/Alpha.md").text))));
+        int all = 0;
+        for (const Vault::Note &note : index.notes)
+            all += note.words;
+        QCOMPARE(index.folderWords.value(""), all);
+        QCOMPARE(index.backlinks.value("Notes/Alpha.md"), (QStringList{"Gamma.md", "Inbox/Beta.md"}));
+        // [[Gamma]] from Notes/ means the Gamma beside it.
+        QCOMPARE(index.backlinks.value("Notes/Gamma.md"), QStringList{"Notes/Alpha.md"});
+        QVERIFY(!index.backlinks.contains("Gamma.md"));
+    }
+
+    void resolvesLinksAsObsidianDoes() {
+        QTemporaryDir dir;
+        makeVault(dir.path());
+        const Vault::Index index = Vault::scan(dir.path(), {});
+        QCOMPARE(Vault::resolveIn(index, "beta", "Notes/Alpha.md"), QString("Inbox/Beta.md"));
+        QCOMPARE(Vault::resolveIn(index, "Gamma", "Inbox/Beta.md"), QString("Gamma.md"));
+        QCOMPARE(Vault::resolveIn(index, "Gamma", "Notes/Alpha.md"), QString("Notes/Gamma.md"));
+        QCOMPARE(Vault::resolveIn(index, "Notes/Gamma.md", "Gamma.md"), QString("Notes/Gamma.md"));
+        QCOMPARE(Vault::resolveIn(index, "picture.png", "Gamma.md"), QString("Notes/picture.png"));
+        QCOMPARE(Vault::resolveIn(index, "Missing note", "Gamma.md"), QString());
+        // Relative paths count from the linking note; moved folders fall back to the name.
+        QCOMPARE(Vault::resolveIn(index, "../Gamma.md", "Notes/Alpha.md"), QString("Gamma.md"));
+        QCOMPARE(Vault::resolveIn(index, "./Gamma.md", "Notes/Alpha.md"), QString("Notes/Gamma.md"));
+        QCOMPARE(Vault::resolveIn(index, "../../Old/Place/Beta.md", "Notes/Alpha.md"), QString("Inbox/Beta.md"));
+        QCOMPARE(Vault::resolveIn(index, "", "Gamma.md"), QString("Gamma.md"));
+    }
+
+    void reusesUnchangedNotesOnRescan() {
+        QTemporaryDir dir;
+        makeVault(dir.path());
+        const Vault::Index first = Vault::scan(dir.path(), {});
+        write(dir.path() + "/Gamma.md", "# Gamma\nNow it links [[Beta]] instead, with more words.\n");
+        QFile touched(dir.path() + "/Gamma.md");
+        QVERIFY(touched.open(QIODevice::ReadWrite));
+        QVERIFY(touched.setFileTime(QDateTime::currentDateTime().addSecs(5),
+                                    QFileDevice::FileModificationTime));
+        touched.close();
+        const Vault::Index second = Vault::scan(dir.path(), first);
+        QVERIFY(second.backlinks.value("Inbox/Beta.md").contains("Gamma.md"));
+        QVERIFY(!second.backlinks.value("Notes/Alpha.md").contains("Gamma.md"));
+        // Unchanged notes share their text with the previous index.
+        QVERIFY(second.notes.value("Notes/Alpha.md").text.isSharedWith(first.notes.value("Notes/Alpha.md").text));
+    }
+
+    void switchesSearchesAndCompletes() {
+        QTemporaryDir dir;
+        makeVault(dir.path());
+        Vault vault;
+        QSignalSpy indexed(&vault, &Vault::indexChanged);
+        vault.setRoot(dir.path());
+        QTRY_VERIFY(!vault.indexing());
+        QCOMPARE(vault.noteCount(), 6);
+
+        QCOMPARE(names(vault.quickSwitch("alp")).value(0), QString("Alpha"));
+        QCOMPARE(names(vault.quickSwitch("bta")).value(0), QString("Beta"));
+        QVERIFY(names(vault.quickSwitch("zzzz")).isEmpty());
+        QCOMPARE(vault.quickSwitch("").size(), 6);
+
+        const QVariantList hits = vault.search("clauses");
+        QStringList hitNames = names(hits);
+        hitNames.sort();
+        QCOMPARE(hitNames, (QStringList{"Alpha", "Gamma"}));
+        const QVariantMap snippet = hits.at(0).toMap().value("snippets").toList().at(0).toMap();
+        QVERIFY(snippet.value("text").toString().contains("clauses"));
+        QCOMPARE(vault.search("\"second Gamma\"").size(), 1);
+        QVERIFY(vault.search("clauses nowhere").isEmpty());
+
+        // Two notes are named Gamma, so a link to either needs its path.
+        QStringList inserts;
+        for (const QVariant &row : vault.linkCompletions("gam"))
+            inserts << row.toMap().value("insert").toString();
+        QVERIFY(inserts.contains("Gamma") || inserts.contains("Notes/Gamma"));
+        QCOMPARE(vault.linkCompletions("bet").value(0).toMap().value("insert").toString(), QString("Beta"));
+
+        const QVariantList back = vault.backlinks(dir.path() + "/Notes/Alpha.md");
+        QCOMPARE(names(back), (QStringList{"Gamma", "Beta"}));
+        QCOMPARE(vault.backlinkCount(dir.path() + "/Notes/Alpha.md"), 2);
+        const QVariantList out = vault.outgoingLinks("[[Beta]] [[beta]] [[Nope]]", dir.path() + "/Gamma.md");
+        QCOMPARE(out.size(), 2);
+        QVERIFY(out.at(0).toMap().value("exists").toBool());
+        QVERIFY(!out.at(1).toMap().value("exists").toBool());
+    }
+
+    void createsNotesWhereObsidianWould() {
+        QTemporaryDir dir;
+        makeVault(dir.path());
+        Vault vault;
+        vault.setRoot(dir.path());
+        QTRY_VERIFY(!vault.indexing());
+        // app.json says new notes go to Inbox.
+        QCOMPARE(vault.newNotePath("New: idea?", dir.path() + "/Notes/Alpha.md"),
+                 dir.path() + "/Inbox/New idea.md");
+        QCOMPARE(vault.newNotePath("Beta"), dir.path() + "/Inbox/Beta 1.md");
+        QCOMPARE(vault.notePathIn("Notes", "Alpha"), dir.path() + "/Notes/Alpha 1.md");
+        const QString created = vault.createNote(dir.path() + "/Inbox/Fresh.md");
+        QVERIFY(QFileInfo(created).isFile());
+        QCOMPARE(vault.createFolder("Notes", "Sub"), QString("Notes/Sub"));
+        QVERIFY(QFileInfo(dir.path() + "/Notes/Sub").isDir());
+        QTRY_VERIFY(vault.quickSwitch("Fresh").size() == 1);
+        QCOMPARE(vault.vaultForFile(dir.path() + "/Notes/Alpha.md"), dir.path());
+    }
+
+    void editorHighlightsWikilinks() {
+        const QString line = "See [[Beta|the second]] and [[Alpha#Head]].";
+        QCOMPARE(MarkdownHighlighter::linkUrlAt(line, line.indexOf("second")), QString("wikilink:Beta"));
+        QCOMPARE(MarkdownHighlighter::linkUrlAt(line, line.indexOf("Alpha") + 1), QString("wikilink:Alpha#Head"));
+        QCOMPARE(MarkdownHighlighter::linkUrlAt(line, 1), QString());
+        const auto markup = MarkdownHighlighter::inlineMarkup(line);
+        QCOMPARE(markup.size(), 2);
+        QCOMPARE(markup.at(0).kind, MarkdownHighlighter::InlineKind::WikiLink);
+        QCOMPARE(line.mid(markup.at(0).content.start, markup.at(0).content.length), QString("the second"));
+        QCOMPARE(line.mid(markup.at(0).markers[0].start, markup.at(0).markers[0].length), QString("[[Beta|"));
+    }
+
+    void readModeFollowsWikilinksAndKeepsThem() {
+        const QString markdown = "---\ntitle: Hidden\n---\n# Note\nSee [[Beta]] and [[Gamma|the third]], "
+                                 "and `[[code]]`.\n";
+        const QString html = Backend::renderReadingHtml(markdown, "#ff0000");
+        QVERIFY(!html.contains("title: Hidden"));
+        QVERIFY(html.contains("<a href=\"wikilink:Beta\">Beta</a>"));
+        QVERIFY(html.contains("<a href=\"wikilink:Gamma\">the third</a>"));
+        QVERIFY(html.contains("<code>[[code]]</code>"));
+
+        QTextDocument reading;
+        reading.setHtml(html);
+        const QString back = Backend::readingMarkdown(reading);
+        QVERIFY2(back.contains("[[Beta]]"), qPrintable(back));
+        QVERIFY2(back.contains("[[Gamma|the third]]"), qPrintable(back));
+        QVERIFY2(!back.contains("wikilink:"), qPrintable(back));
+    }
+
+    void windowBrowsesTheVault() {
+        QTemporaryDir dir;
+        makeVault(dir.path());
+        Backend backend;
+        Vault vault;
+        vault.setRoot(dir.path());
+        QTRY_VERIFY(!vault.indexing());
+        vault.setSetting("rightOpen", true);
+
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        engine.rootContext()->setContextProperty(QStringLiteral("vault"), &vault);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(QFINDTESTDATA("../src/Main.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        window->resize(1400, 860);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        const QString shots = qEnvironmentVariable("VAULT_TEST_SHOTS");
+        const auto shot = [&](const char *name) {
+            if (!shots.isEmpty())
+                window->grabWindow().save(shots + "/" + name + ".png");
+        };
+
+        const QString alpha = dir.path() + "/Notes/Alpha.md";
+        const QString beta = dir.path() + "/Inbox/Beta.md";
+        QMetaObject::invokeMethod(window, "openPath", Q_ARG(QVariant, alpha),
+                                  Q_ARG(QVariant, false), Q_ARG(QVariant, QVariant()));
+        QCOMPARE(window->property("currentPath").toString(), alpha);
+        QTRY_COMPARE(window->property("docOutline").toList().size(), 2);
+        QCOMPARE(window->property("docProperties").toList().size(), 3);
+        QTest::qWait(200);
+        shot("1-alpha-read");
+
+        // A [[link]] opens its note in the same tab.
+        QMetaObject::invokeMethod(window, "followLink", Q_ARG(QVariant, QString("wikilink:Beta")),
+                                  Q_ARG(QVariant, false));
+        QCOMPARE(window->property("currentPath").toString(), beta);
+        QCOMPARE(window->property("tabs").toList().size(), 1);
+
+        // Ctrl-opening Alpha gives it a tab of its own; Ctrl+W closes it.
+        QMetaObject::invokeMethod(window, "openPath", Q_ARG(QVariant, alpha),
+                                  Q_ARG(QVariant, true), Q_ARG(QVariant, QVariant()));
+        QCOMPARE(window->property("tabs").toList().size(), 2);
+        QCOMPARE(window->property("currentTab").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_Tab, Qt::ControlModifier);
+        QCOMPARE(window->property("currentPath").toString(), beta);
+        QTest::keyClick(window, Qt::Key_Left, Qt::AltModifier);
+        QCOMPARE(window->property("currentPath").toString(), alpha);
+        QTest::keyClick(window, Qt::Key_W, Qt::ControlModifier);
+        QCOMPARE(window->property("tabs").toList().size(), 1);
+        QCOMPARE(window->property("currentPath").toString(), beta);
+
+        // A link to a note that doesn't exist yet makes it, where app.json says.
+        QMetaObject::invokeMethod(window, "followLink", Q_ARG(QVariant, QString("wikilink:Brand new")),
+                                  Q_ARG(QVariant, false));
+        QCOMPARE(window->property("currentPath").toString(), dir.path() + "/Inbox/Brand new.md");
+
+        // Typing [[ offers notes, and Return takes the first.
+        auto *editor = window->findChild<QQuickItem *>(QStringLiteral("sourceEditor"));
+        QVERIFY(editor);
+        QMetaObject::invokeMethod(window, "setReadMode", Q_ARG(QVariant, false));
+        QMetaObject::invokeMethod(editor, "forceActiveFocus");
+        type(window, "See [[alph");
+        auto *completions = window->findChild<QQuickItem *>(QStringLiteral("linkCompletions"));
+        QTRY_VERIFY(completions && completions->isVisible());
+        shot("2-link-completion");
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(editor->property("text").toString(), QString("See [[Alpha]]"));
+
+        // Ctrl+O finds notes by name.
+        QTest::keyClick(window, Qt::Key_O, Qt::ControlModifier);
+        QObject *switcher = window->findChild<QObject *>(QStringLiteral("quickSwitcher"));
+        QVERIFY(switcher);
+        QTRY_VERIFY2(switcher->property("visible").toBool(), "switcher did not open");
+        auto *field = window->findChild<QQuickItem *>(QStringLiteral("quickSwitcherField"));
+        QTRY_VERIFY(field && field->hasActiveFocus());
+        type(window, "gamma");
+        QTest::qWait(300);
+        shot("3-quick-switcher");
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(window->property("currentPath").toString().endsWith("Gamma.md"));
+        QTRY_VERIFY(!switcher->property("visible").toBool());
+
+        // Vault search opens in the sidebar.
+        QTest::keyClick(window, Qt::Key_F, Qt::ControlModifier | Qt::ShiftModifier);
+        auto *search = window->findChild<QQuickItem *>(QStringLiteral("vaultSearchField"));
+        QTRY_VERIFY(search && search->hasActiveFocus());
+        type(window, "clauses");
+        auto *results = window->findChild<QQuickItem *>(QStringLiteral("vaultSearchResults"));
+        QTRY_COMPARE(results->property("count").toInt(), 2);
+        QTest::qWait(100);
+        shot("4-vault-search");
+
+        // Tabs come back next time.
+        const QString saved = vault.setting("workspace").toString();
+        QVERIFY2(saved.contains("Gamma.md"), qPrintable(saved));
+    }
+
+private:
+    QTemporaryDir m_settings;
+};
+
+QTEST_MAIN(VaultTest)
+#include "vault_tests.moc"

@@ -93,6 +93,9 @@ public:
     Q_INVOKABLE void decreaseTextSize();
     Q_INVOKABLE void resetTextSize();
     Q_INVOKABLE void holdAutoSave(bool held);
+    // Auto-save waits on the writer (an external change, or an encoding a
+    // save would alter), so nothing should save on its behalf either.
+    Q_INVOKABLE bool autoSaveSuspended() const { return m_autoSaveSuspended; }
     Q_INVOKABLE void printDocument();
     Q_INVOKABLE void copyAsHtml();
     // Read mode shows the document rendered, raw HTML included, and can be

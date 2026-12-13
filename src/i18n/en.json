@@ -81,5 +81,72 @@
   "Undo": "Undo",
   "Unsaved changes": "Unsaved changes",
   "Untitled": "Untitled",
-  "Write": "Write"
+  "Write": "Write",
+  "%1 is not a folder.": "%1 is not a folder.",
+  "%n backlinks": {
+    "one": "%n backlink",
+    "other": "%n backlinks"
+  },
+  "%n characters": {
+    "one": "%n character",
+    "other": "%n characters"
+  },
+  "%n matching notes": {
+    "one": "%n matching note",
+    "other": "%n matching notes"
+  },
+  "%n notes": {
+    "one": "%n note",
+    "other": "%n notes"
+  },
+  "%n words": {
+    "one": "%n word",
+    "other": "%n words"
+  },
+  "Back / Forward": "Back / Forward",
+  "Close Tab": "Close Tab",
+  "Collapse All": "Collapse All",
+  "Could not create %1.": "Could not create %1.",
+  "Could not move %1 to the trash.": "Could not move %1 to the trash.",
+  "Create": "Create",
+  "Create “%1”": "Create “%1”",
+  "Ctrl+click to open": "Ctrl+click to open",
+  "Files": "Files",
+  "Files and Search": "Files and Search",
+  "Find or create a note…": "Find or create a note…",
+  "Follow Link in Edit Mode": "Follow Link in Edit Mode",
+  "Indexing…": "Indexing…",
+  "Link to a Note": "Link to a Note",
+  "Linked mentions: %1": "Linked mentions: %1",
+  "Links": "Links",
+  "Move to Trash": "Move to Trash",
+  "Move to Trash?": "Move to Trash?",
+  "Moved %1 to the trash.": "Moved %1 to the trash.",
+  "New Folder": "New Folder",
+  "New Folder Here": "New Folder Here",
+  "New Note": "New Note",
+  "New Note Here": "New Note Here",
+  "Next / Previous Tab": "Next / Previous Tab",
+  "No headings": "No headings",
+  "No properties. Add them as YAML frontmatter between --- lines at the top of the note.": "No properties. Add them as YAML frontmatter between --- lines at the top of the note.",
+  "Open Folder": "Open Folder",
+  "Open Folder…": "Open Folder…",
+  "Open a folder of notes, such as an Obsidian vault, to browse, search and link between them.": "Open a folder of notes, such as an Obsidian vault, to browse, search and link between them.",
+  "Open a vault folder to follow [[links]].": "Open a vault folder to follow [[links]].",
+  "Open a vault folder to see which notes link here.": "Open a vault folder to see which notes link here.",
+  "Open another note before moving this one to the trash.": "Open another note before moving this one to the trash.",
+  "Open in New Tab": "Open in New Tab",
+  "Open in Obsidian": "Open in Obsidian",
+  "Outgoing links: %1": "Outgoing links: %1",
+  "Outline": "Outline",
+  "Outline, Links and Properties": "Outline, Links and Properties",
+  "Properties": "Properties",
+  "Search Vault": "Search Vault",
+  "Search all notes": "Search all notes",
+  "Toggle Files Sidebar": "Toggle Files Sidebar",
+  "Toggle Outline, Links and Properties": "Toggle Outline, Links and Properties",
+  "↑↓ to move · Enter to open · Ctrl+Enter in a new tab · Shift+Enter to create": "↑↓ to move · Enter to open · Ctrl+Enter in a new tab · Shift+Enter to create",
+  "(not created yet)": "(not created yet)",
+  "New Note (with a vault)": "New Note (with a vault)",
+  "Quick Switcher (with a vault)": "Quick Switcher (with a vault)"
 }

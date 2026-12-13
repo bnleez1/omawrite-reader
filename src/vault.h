@@ -46,6 +46,7 @@ public:
         QHash<QString, QStringList> children;      // folder rel ("" is the root) -> sorted child rels
         QHash<QString, int> folderWords;           // folder rel -> words in all notes under it
         QHash<QString, QStringList> byName;        // lower-case name -> note rels
+        QHash<QString, QString> byPath;            // lower-case rel (notes less .md) -> rel
         QHash<QString, QStringList> backlinks;     // target rel -> source rels
         QStringList folders;
     };
@@ -87,7 +88,13 @@ public:
 
     // Where a new note goes, as the vault's Obsidian settings say.
     Q_INVOKABLE QString newNotePath(const QString &name, const QString &fromAbsolute = {}) const;
+    Q_INVOKABLE QString notePathIn(const QString &folderRel, const QString &name) const;
     Q_INVOKABLE QString createNote(const QString &absolute);
+    Q_INVOKABLE bool fileExists(const QString &absolute) const;
+    // The window's vault layout (tabs, panels, open folders), kept with the
+    // app's other settings.
+    Q_INVOKABLE QVariant setting(const QString &key, const QVariant &fallback = {}) const;
+    Q_INVOKABLE void setSetting(const QString &key, const QVariant &value);
     Q_INVOKABLE QString createFolder(const QString &parentRel, const QString &name);
     Q_INVOKABLE bool moveToTrash(const QString &rel);
 

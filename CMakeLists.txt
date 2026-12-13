@@ -40,3 +40,10 @@ add_test(NAME omawrite_tests COMMAND omawrite_tests)
 # An empty platform theme keeps tests independent of the host desktop theme.
 set_tests_properties(omawrite_tests PROPERTIES
   ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORMTHEME=")
+
+# This fork's vault features have their own suite, so upstream's stays as it is.
+add_executable(vault_tests tests/vault_tests.cpp)
+target_link_libraries(vault_tests PRIVATE omawrite_core Qt6::Test)
+add_test(NAME vault_tests COMMAND vault_tests)
+set_tests_properties(vault_tests PROPERTIES
+  ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORMTHEME=")

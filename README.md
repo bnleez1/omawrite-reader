@@ -23,6 +23,34 @@ upstream documentation, updated only where this fork changes behaviour.
 - **Printing.** Print lays out the same rendering as read mode, so HTML documents no
   longer print as a blank page.
 - **Not changed:** *Copy as HTML* still uses Qt's Markdown import.
+- **Vaults.** Write can open a folder of notes, such as an Obsidian vault, and
+  works on the same files alongside Obsidian:
+  - A **file tree** on the left (`Ctrl+Shift+E`) with word counts for notes and
+    folders, plus a right-click menu: new note, new folder, open in a new tab,
+    open in Obsidian, and move to trash.
+  - **Vault search** (`Ctrl+Shift+F`) across every note, with the matching lines.
+    Clicking a line opens the note with the match selected.
+  - A **quick switcher** (`Ctrl+O`) that finds notes by fuzzy name, or creates one
+    (`Shift+Enter`). `Ctrl+Shift+O` is the file dialog, and `Ctrl+N` asks for a new
+    note's name (`Ctrl+Shift+N` opens a new window).
+  - **Tabs**: `Ctrl+Tab` and `Ctrl+Shift+Tab` move between them and `Ctrl+W`
+    closes one. `Alt+Left` and `Alt+Right` go back and forward. Tabs are
+    remembered for each vault.
+  - **`[[Wikilinks]]`** are highlighted in edit mode and clickable in read mode
+    (`Ctrl+click` follows one in edit mode). Typing `[[` suggests note names. Links
+    to headings (`[[Note#Heading]]`) and aliases (`[[Note|text]]`) work, and a link
+    to a missing note creates it where `.obsidian/app.json` puts new notes.
+  - A right sidebar (`Ctrl+Shift+B`) with the note's **outline**, its **backlinks**
+    and outgoing links, and its **properties** (YAML frontmatter). Read mode hides
+    the frontmatter, and read-mode edits keep it and the wikilinks as written.
+  - The footer adds **backlink and character counts**.
+
+  A file inside an Obsidian vault opens that vault automatically. `omawrite FOLDER`
+  opens a folder as a vault, and the last vault comes back on the next start.
+  Indexing happens in the background and follows changes on disk. Links resolve
+  as Obsidian resolves them, with one difference: a path whose folders have since
+  moved still finds the note by name. Renaming a note does not update links to it.
+  The vault's tests are in `tests/vault_tests.cpp`.
 
 Upstream removed an earlier preview mode in
 [`ad65d2f`](https://github.com/omacom/omawrite/commit/ad65d2f) ("Replace preview with

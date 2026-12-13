@@ -34,8 +34,8 @@ ApplicationWindow {
     // a tiling compositor can resize the window below its minimum width.
     readonly property int editorWidth: Math.min(
         Math.round(writerFontMetrics.averageCharacterWidth * 65),
-        Math.max(360, width - Math.round(writerFontMetrics.averageCharacterWidth * 20)),
-        Math.max(0, width - 48))
+        Math.max(360, pageWidth - Math.round(writerFontMetrics.averageCharacterWidth * 20)),
+        Math.max(0, pageWidth - 48))
     property bool closeConfirmed: false
     property bool searchOpen: false
     property bool searchUpdating: false
@@ -53,6 +53,37 @@ ApplicationWindow {
     property bool readEditsAllowed: false
     property bool readerLoading: false
     property bool applyingReaderEdits: false
+
+    // The vault: a folder of notes, as Obsidian keeps one, with tabs, a file
+    // tree, search and [[links]] across it. The tests load this file without
+    // one, and then none of it shows.
+    readonly property var vaultApi: typeof vault !== "undefined" ? vault : null
+    readonly property bool hasVault: vaultApi !== null && vaultApi.root.length > 0
+    readonly property string currentPath: localPath(backend.fileUrl)
+    property bool leftOpen: vaultApi ? vaultApi.setting("leftOpen", true) === true
+                                       || vaultApi.setting("leftOpen", true) === "true" : false
+    property bool rightOpen: vaultApi ? vaultApi.setting("rightOpen", false) === true
+                                        || vaultApi.setting("rightOpen", false) === "true" : false
+    readonly property int leftPanelWidth: vaultApi && leftOpen
+        && width - scaledSize(270) >= scaledSize(480) ? scaledSize(270) : 0
+    readonly property int rightPanelWidth: vaultApi && rightOpen
+        && width - leftPanelWidth - scaledSize(260) >= scaledSize(520) ? scaledSize(260) : 0
+    readonly property int tabBarHeight: vaultApi ? scaledSize(34) : 0
+    readonly property int pageWidth: width - leftPanelWidth - rightPanelWidth
+    property var tabs: [{ path: "" }]
+    property int currentTab: 0
+    property bool nextFileInNewTab: typeof launchedWithFile !== "undefined" && launchedWithFile
+    property var history: []
+    property int historyIndex: -1
+    property bool navigatingHistory: false
+    property var pendingJump: null
+    property var expandedFolders: []
+    property var docOutline: []
+    property var docProperties: []
+    property var docOutgoing: []
+    property var docBacklinks: []
+    readonly property int backlinkCount: hasVault && vaultApi.revision >= 0
+        ? vaultApi.backlinkCount(currentPath) : 0
 
     onVisibilityChanged: {
         if (visibility !== Window.Hidden && visibility !== Window.Minimized)
@@ -124,8 +155,13 @@ ApplicationWindow {
     }
 
     function requestOpen(url) {
+        flushReaderEdits();
+        // A note with a file behind it would be auto-saved a moment later
+        // anyway, so moving to another one saves it first rather than asking.
+        if (backend.modified && String(backend.fileUrl).length > 0 && !backend.autoSaveSuspended())
+            backend.save();
         if (!backend.modified) {
-            backend.open(url);
+            openNow(url);
             return;
         }
         pendingOpenUrl = url;
@@ -140,8 +176,421 @@ ApplicationWindow {
             closeConfirmed = true;
             close();
         } else if (action === "open") {
-            backend.open(pendingOpenUrl);
+            openNow(pendingOpenUrl);
         }
+    }
+
+    function openNow(url) {
+        rememberTabPosition();
+        backend.open(url);
+        nextFileInNewTab = false;
+        Qt.callLater(afterOpen);
+    }
+
+    // ---- Vault: tabs, navigation and links ----
+
+    function localPath(url) {
+        var text = String(url);
+        if (text.indexOf("file://") !== 0)
+            return "";
+        try {
+            return decodeURIComponent(text.slice(7));
+        } catch (error) {
+            return text.slice(7);
+        }
+    }
+
+    function fileUrlFor(path) {
+        return "file://" + path.split("/").map(encodeURIComponent).join("/");
+    }
+
+    function tabIndexOf(path) {
+        for (var i = 0; i < tabs.length; ++i) {
+            if (tabs[i].path === path)
+                return i;
+        }
+        return -1;
+    }
+
+    // Opens a note, in this tab or a new one; a note already open in a tab
+    // is switched to. Other files open in their own app.
+    function openPath(absolute, newTab, jump) {
+        if (!absolute || absolute.length === 0)
+            return;
+        if (!/\.(md|markdown|txt)$/i.test(absolute)) {
+            Qt.openUrlExternally(fileUrlFor(absolute));
+            return;
+        }
+        pendingJump = jump || null;
+        if (absolute === currentPath) {
+            afterOpen();
+            return;
+        }
+        nextFileInNewTab = newTab === true && tabIndexOf(absolute) < 0;
+        requestOpen(fileUrlFor(absolute));
+    }
+
+    function rememberTabPosition() {
+        var tab = tabs[currentTab];
+        if (!tab || tab.path !== currentPath || currentPath.length === 0)
+            return;
+        tab.caret = editor.cursorPosition;
+        tab.editorY = editorFlick.contentY;
+        tab.readerY = readerFlick.contentY;
+        tab.read = readMode;
+    }
+
+    function afterOpen() {
+        if (applyPendingJump())
+            return;
+        var tab = tabs[currentTab];
+        if (!tab || tab.path !== currentPath || tab.caret === undefined)
+            return;
+        setReadMode(tab.read === true);
+        editor.cursorPosition = Math.min(tab.caret, editor.length);
+        editorFlick.scrollTo(editorFlick.clampContentY(tab.editorY));
+        readerFlick.contentY = Math.max(0, Math.min(tab.readerY,
+                                                    readerFlick.contentHeight - readerFlick.height));
+    }
+
+    function applyPendingJump() {
+        var jump = pendingJump;
+        pendingJump = null;
+        if (!jump)
+            return false;
+        if (jump.heading !== undefined && vaultApi) {
+            var headings = vaultApi.outline(backend.documentText());
+            var wanted = jump.heading.trim().toLowerCase();
+            for (var i = 0; i < headings.length; ++i) {
+                if (headings[i].text.toLowerCase() === wanted) {
+                    jumpToHeading(i, headings[i]);
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (jump.position !== undefined) {
+            setReadMode(false);
+            var start = Math.min(jump.position, editor.length);
+            editor.select(start, Math.min(editor.length, start + (jump.length || 0)));
+            var rect = editor.positionToRectangle(start);
+            editorFlick.scrollTo(editorFlick.clampContentY(editor.y + rect.y - editorFlick.height / 3));
+            editor.forceActiveFocus();
+            return true;
+        }
+        return false;
+    }
+
+    function jumpToHeading(index, heading) {
+        if (readMode && vaultApi) {
+            var position = vaultApi.readerHeadingPosition(reader.textDocument, index, heading.text);
+            if (position < 0)
+                return;
+            var rect = reader.positionToRectangle(position);
+            readerFlick.contentY = Math.max(0, Math.min(reader.y + rect.y - scaledSize(12),
+                                                        readerFlick.contentHeight - readerFlick.height));
+        } else {
+            editor.cursorPosition = Math.min(heading.position, editor.length);
+            var line = editor.positionToRectangle(editor.cursorPosition);
+            editorFlick.scrollTo(editorFlick.clampContentY(editor.y + line.y - scaledSize(12)));
+            editor.forceActiveFocus();
+        }
+    }
+
+    // Keeps the tabs in step with the file the editor holds, however it got
+    // there: a tab, a link, the open dialog, or Save As.
+    function trackOpenFile() {
+        var path = currentPath;
+        if (path.length === 0)
+            return;
+        var next = tabs.slice();
+        var found = tabIndexOf(path);
+        if (found >= 0) {
+            currentTab = found;
+        } else if (nextFileInNewTab && next[currentTab] && next[currentTab].path !== "") {
+            next.splice(currentTab + 1, 0, { path: path });
+            tabs = next;
+            currentTab = currentTab + 1;
+        } else {
+            next[Math.min(currentTab, next.length - 1)] = { path: path };
+            tabs = next;
+        }
+        nextFileInNewTab = false;
+        if (!navigatingHistory && history[historyIndex] !== path) {
+            history = history.slice(0, historyIndex + 1).concat([path]);
+            historyIndex = history.length - 1;
+        }
+        navigatingHistory = false;
+        saveWorkspace();
+        if (vaultSidebar.item)
+            vaultSidebar.item.reveal(path);
+        infoRefresh.restart();
+    }
+
+    function activateTab(index) {
+        if (index < 0 || index >= tabs.length)
+            return;
+        if (tabs[index].path === "") {
+            currentTab = index;
+            return;
+        }
+        openPath(tabs[index].path, false);
+    }
+
+    function cycleTab(step) {
+        if (tabs.length > 1)
+            activateTab((currentTab + step + tabs.length) % tabs.length);
+    }
+
+    function closeTab(index) {
+        if (tabs.length <= 1 || index < 0 || index >= tabs.length)
+            return;
+        if (index === currentTab) {
+            var neighbour = tabs[index + 1 < tabs.length ? index + 1 : index - 1];
+            openPath(neighbour.path, false);
+            if (currentPath !== neighbour.path)
+                return;
+        }
+        var current = tabs[currentTab].path;
+        var next = tabs.filter(function(tab, i) { return i !== index; });
+        tabs = next;
+        currentTab = Math.max(0, tabIndexOf(current));
+        saveWorkspace();
+    }
+
+    function goHistory(step) {
+        var target = historyIndex + step;
+        if (target < 0 || target >= history.length)
+            return;
+        historyIndex = target;
+        navigatingHistory = true;
+        openPath(history[target], false);
+        navigatingHistory = false;
+    }
+
+    // Where a link leads: [[a note]] in the vault, a relative link to a
+    // note beside this one, or anything else in its own app.
+    function followLink(url, newTab) {
+        if (url.indexOf("wikilink:") === 0) {
+            var target = url.slice(9);
+            try {
+                target = decodeURIComponent(target);
+            } catch (error) {
+            }
+            var heading = "";
+            var hash = target.indexOf("#");
+            if (hash >= 0) {
+                heading = target.slice(hash + 1).replace(/^\^/, "");
+                target = target.slice(0, hash);
+            }
+            target = target.split("|")[0].trim();
+            if (!hasVault) {
+                backend.setStatus(qsTr("Open a vault folder to follow [[links]]."));
+                return;
+            }
+            var jump = heading.length > 0 ? { heading: heading } : null;
+            var absolute = target.length === 0 ? currentPath : vaultApi.resolve(target, currentPath);
+            if (absolute.length > 0)
+                openPath(absolute, newTab, jump);
+            else
+                createNoteAndOpen(vaultApi.newNotePath(target, currentPath), newTab);
+            return;
+        }
+        if (/^[a-z][a-z0-9+.-]*:/i.test(url) || currentPath.length === 0) {
+            Qt.openUrlExternally(url);
+            return;
+        }
+        var path = url.split("#")[0];
+        try {
+            path = decodeURIComponent(path);
+        } catch (error) {
+        }
+        if (hasVault && /\.md$/i.test(path)) {
+            var resolved = vaultApi.resolve(path, currentPath);
+            if (resolved.length > 0) {
+                openPath(resolved, newTab);
+                return;
+            }
+        }
+        var parts = (path.charAt(0) === "/" ? path
+                     : currentPath.slice(0, currentPath.lastIndexOf("/") + 1) + path).split("/");
+        var clean = [];
+        for (var i = 0; i < parts.length; ++i) {
+            if (parts[i] === "..")
+                clean.pop();
+            else if (parts[i] !== ".")
+                clean.push(parts[i]);
+        }
+        openPath(clean.join("/"), newTab);
+    }
+
+    function createNoteAndOpen(absolute, newTab) {
+        if (!vaultApi || absolute.length === 0)
+            return;
+        var created = vaultApi.createNote(absolute);
+        if (created.length > 0)
+            openPath(created, newTab);
+    }
+
+    function askNewNote(folder, here) {
+        namePrompt.ask(qsTr("New Note"), here && folder.length > 0 ? folder : "", true,
+                       qsTr("Untitled"), qsTr("Create"), { action: "note", folder: folder, here: here });
+    }
+
+    function askNewFolder(folder) {
+        namePrompt.ask(qsTr("New Folder"), folder, true, "", qsTr("Create"),
+                       { action: "folder", folder: folder });
+    }
+
+    function askTrash(path, isFolder) {
+        namePrompt.ask(qsTr("Move to Trash?"), path, false, "", qsTr("Move to Trash"),
+                       { action: "trash", path: path, folder: isFolder });
+    }
+
+    function promptAccepted(text, context) {
+        if (!vaultApi)
+            return;
+        if (context.action === "note") {
+            createNoteAndOpen(context.here ? vaultApi.notePathIn(context.folder, text)
+                                           : vaultApi.newNotePath(text, currentPath), true);
+        } else if (context.action === "folder") {
+            var created = vaultApi.createFolder(context.folder, text);
+            if (created.length > 0 && context.folder.length > 0
+                    && expandedFolders.indexOf(context.folder) < 0)
+                setExpandedFolders(expandedFolders.concat([context.folder]));
+        } else if (context.action === "trash") {
+            var absolute = vaultApi.absolutePath(context.path);
+            var inside = function(path) {
+                return path === absolute || (context.folder && path.indexOf(absolute + "/") === 0);
+            };
+            if (inside(currentPath)) {
+                var other = tabs.filter(function(tab) { return !inside(tab.path) && tab.path !== ""; });
+                if (other.length === 0) {
+                    backend.setStatus(qsTr("Open another note before moving this one to the trash."));
+                    return;
+                }
+                openPath(other[0].path, false);
+                if (inside(currentPath))
+                    return;
+            }
+            tabs = tabs.filter(function(tab) { return !inside(tab.path); });
+            currentTab = Math.max(0, tabIndexOf(currentPath));
+            vaultApi.moveToTrash(context.path);
+            saveWorkspace();
+        }
+    }
+
+    function setExpandedFolders(folders) {
+        expandedFolders = folders;
+        if (vaultApi)
+            vaultApi.setSetting("expanded", JSON.stringify(folders));
+    }
+
+    function toggleLeftPanel() {
+        leftOpen = !leftOpen;
+        vaultApi.setSetting("leftOpen", leftOpen);
+    }
+
+    function toggleRightPanel() {
+        rightOpen = !rightOpen;
+        vaultApi.setSetting("rightOpen", rightOpen);
+        if (rightOpen)
+            refreshInfo();
+    }
+
+    function openVaultSearch() {
+        if (!vaultApi)
+            return;
+        if (!leftOpen)
+            toggleLeftPanel();
+        var selected = readMode ? reader.selectedText : editor.selectedText;
+        Qt.callLater(function() {
+            if (vaultSidebar.item)
+                vaultSidebar.item.showSearch(selected.indexOf("\n") < 0 ? selected : "");
+        });
+    }
+
+    function saveWorkspace() {
+        if (!hasVault)
+            return;
+        vaultApi.setSetting("workspace", JSON.stringify({
+            root: vaultApi.root,
+            tabs: tabs.map(function(tab) { return tab.path; }).filter(function(path) { return path.length > 0; }),
+            current: currentTab
+        }));
+    }
+
+    function restoreWorkspace() {
+        if (!vaultApi)
+            return;
+        try {
+            expandedFolders = JSON.parse(vaultApi.setting("expanded", "[]"));
+        } catch (error) {
+            expandedFolders = [];
+        }
+        if (!hasVault)
+            return;
+        var saved;
+        try {
+            saved = JSON.parse(vaultApi.setting("workspace", "{}"));
+        } catch (error) {
+            return;
+        }
+        if (!saved || saved.root !== vaultApi.root || !saved.tabs)
+            return;
+        var paths = saved.tabs.filter(function(path) { return vaultApi.fileExists(path); });
+        if (paths.length === 0)
+            return;
+        tabs = paths.map(function(path) { return { path: path }; });
+        currentTab = Math.max(0, Math.min(saved.current || 0, tabs.length - 1));
+        if (!(typeof launchedWithFile !== "undefined" && launchedWithFile))
+            openPath(tabs[currentTab].path, false);
+    }
+
+    function refreshInfo() {
+        if (!vaultApi)
+            return;
+        var text = backend.documentText();
+        docOutline = vaultApi.outline(text);
+        docProperties = vaultApi.properties(text);
+        docOutgoing = vaultApi.outgoingLinks(text, currentPath);
+        docBacklinks = hasVault ? vaultApi.backlinks(currentPath) : [];
+    }
+
+    // The [[link]] being typed at the caret, if any, offers the notes it
+    // could lead to.
+    function updateLinkCompletion() {
+        if (!hasVault || readMode) {
+            linkCompleter.close();
+            return;
+        }
+        var caret = editor.cursorPosition;
+        var from = Math.max(0, caret - 200);
+        var before = editor.getText(from, caret);
+        before = before.slice(before.lastIndexOf("\n") + 1);
+        var match = before.match(/\[\[([^\[\]|#\n]*)$/);
+        if (!match || editor.selectionStart !== editor.selectionEnd) {
+            linkCompleter.close();
+            return;
+        }
+        linkCompleter.anchorStart = caret - match[1].length - 2;
+        var rect = editor.cursorRectangle;
+        linkCompleter.x = Math.max(0, Math.min(rect.x, editor.width - linkCompleter.width));
+        linkCompleter.y = rect.y + rect.height + 4;
+        linkCompleter.update(match[1]);
+    }
+
+    function acceptLinkCompletion(row) {
+        if (!row) {
+            linkCompleter.close();
+            return;
+        }
+        var start = linkCompleter.anchorStart;
+        var end = editor.cursorPosition;
+        if (editor.getText(end, end + 2) === "]]")
+            end += 2;
+        linkCompleter.close();
+        EditorMutations.replaceRange(editor, start, end, "[[" + row.insert + "]]");
     }
 
     FontMetrics {
@@ -327,12 +776,72 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Ctrl+O"
-        onActivated: backend.openDialog()
+        onActivated: win.hasVault ? quickSwitcher.open() : backend.openDialog()
     }
 
     Shortcut {
         sequence: "Ctrl+N"
+        onActivated: win.hasVault ? win.askNewNote("", false) : backend.newWindow()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+Shift+O"
+        enabled: win.vaultApi !== null
+        onActivated: backend.openDialog()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+Shift+N"
+        enabled: win.vaultApi !== null
         onActivated: backend.newWindow()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+Shift+F"
+        enabled: win.vaultApi !== null
+        onActivated: win.openVaultSearch()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+Shift+E"
+        enabled: win.vaultApi !== null
+        onActivated: win.toggleLeftPanel()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+Shift+B"
+        enabled: win.vaultApi !== null
+        onActivated: win.toggleRightPanel()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+W"
+        enabled: win.vaultApi !== null
+        onActivated: win.closeTab(win.currentTab)
+    }
+
+    Shortcut {
+        sequences: ["Ctrl+Tab", "Ctrl+PgDown"]
+        enabled: win.vaultApi !== null
+        onActivated: win.cycleTab(1)
+    }
+
+    Shortcut {
+        sequences: ["Ctrl+Shift+Tab", "Ctrl+Backtab", "Ctrl+PgUp"]
+        enabled: win.vaultApi !== null
+        onActivated: win.cycleTab(-1)
+    }
+
+    Shortcut {
+        sequence: "Alt+Left"
+        enabled: win.vaultApi !== null
+        onActivated: win.goHistory(-1)
+    }
+
+    Shortcut {
+        sequence: "Alt+Right"
+        enabled: win.vaultApi !== null
+        onActivated: win.goHistory(1)
     }
 
     Shortcut {
@@ -396,6 +905,8 @@ ApplicationWindow {
             // pending close or open, never an auto-save that lands meanwhile.
             const confirmed = win.awaitingPendingSave;
             win.awaitingPendingSave = false;
+            if (win.vaultApi)
+                win.vaultApi.rescan();
             if (confirmed && win.pendingAction !== "")
                 win.completePendingAction();
         }
@@ -433,6 +944,10 @@ ApplicationWindow {
             win.pendingAction = "";
         }
 
+        function onFileUrlChanged() {
+            win.trackOpenFile();
+        }
+
         function onExternalChangeDetected(deleted, locallyModified) {
             externalChangeDialog.deleted = deleted;
             externalChangeDialog.locallyModified = locallyModified;
@@ -449,6 +964,11 @@ ApplicationWindow {
 
         function onSaveSelected(url) {
             backend.saveAs(url);
+        }
+
+        function onFolderSelected(url) {
+            if (win.vaultApi)
+                win.vaultApi.setRoot(win.localPath(url));
         }
 
         function onCancelled(forSave) {
@@ -495,7 +1015,11 @@ ApplicationWindow {
             win.awaitingPendingSave = true;
             backend.save();
         }
-        onCancelRequested: win.pendingAction = ""
+        onCancelRequested: {
+            win.pendingAction = "";
+            win.nextFileInNewTab = false;
+            win.pendingJump = null;
+        }
     }
 
     ExternalChangeDialog {
@@ -533,6 +1057,7 @@ ApplicationWindow {
 
     ShortcutsDialog {
         id: shortcutsDialog
+        vaultShortcuts: win.vaultApi !== null
         darkMode: win.darkMode
         pageColor: win.pageColor
         textScale: win.textScale
@@ -555,12 +1080,12 @@ ApplicationWindow {
             objectName: "editorScroll"
             visible: !win.readMode
             anchors.fill: parent
-            anchors.leftMargin: 24
-            anchors.rightMargin: 24
+            anchors.leftMargin: 24 + win.leftPanelWidth
+            anchors.rightMargin: 24 + win.rightPanelWidth
             // Inset the scrolling area by the footer strip at both ends, so
             // scrolled text never runs under the footer buttons, status, or
             // word count, and stops just as far short of the top edge.
-            anchors.topMargin: win.footerHeight
+            anchors.topMargin: win.footerHeight + win.tabBarHeight
             anchors.bottomMargin: win.footerHeight
             clip: true
             contentWidth: width
@@ -809,7 +1334,11 @@ ApplicationWindow {
                     color: win.textColor
                 }
                 onCursorRectangleChanged: editorFlick.ensureCursorVisible()
-                onCursorPositionChanged: backend.setCaretPosition(cursorPosition)
+                onCursorPositionChanged: {
+                    backend.setCaretPosition(cursorPosition);
+                    if (linkCompleter.visible)
+                        win.updateLinkCompletion();
+                }
                 onFontChanged: backend.documentFontChanged()
 
                 // The document's own characters, where `text` turns non-breaking
@@ -1083,6 +1612,24 @@ ApplicationWindow {
 
                 Keys.priority: Keys.BeforeItem
                 Keys.onPressed: function(event) {
+                    if (linkCompleter.visible) {
+                        if (event.key === Qt.Key_Down || event.key === Qt.Key_Up) {
+                            linkCompleter.move(event.key === Qt.Key_Down ? 1 : -1);
+                            event.accepted = true;
+                            return;
+                        }
+                        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+                                || event.key === Qt.Key_Tab) {
+                            win.acceptLinkCompletion(linkCompleter.current());
+                            event.accepted = true;
+                            return;
+                        }
+                        if (event.key === Qt.Key_Escape) {
+                            linkCompleter.close();
+                            event.accepted = true;
+                            return;
+                        }
+                    }
                     var pasteKey = (event.key === Qt.Key_V)
                         && (event.modifiers & Qt.ControlModifier)
                         && !(event.modifiers & (Qt.AltModifier | Qt.MetaModifier | Qt.ShiftModifier));
@@ -1131,6 +1678,10 @@ ApplicationWindow {
 
                 onTextChanged: {
                     hoveredLinkUrl = "";
+                    if (win.vaultApi) {
+                        infoRefresh.restart();
+                        win.updateLinkCompletion();
+                    }
                     if (win.readMode && !win.applyingReaderEdits && !readerSync.running)
                         readerRefresh.restart();
                     if (win.searchUpdating)
@@ -1197,12 +1748,32 @@ ApplicationWindow {
                         // A destination is document text; AutoText would render
                         // one that looks like HTML instead of showing it.
                         textFormat: Text.PlainText
-                        text: editor.hoveredLinkUrl
+                        text: editor.hoveredLinkUrl.indexOf("wikilink:") === 0
+                            ? editor.hoveredLinkUrl.slice(9) + "  ·  " + qsTr("Ctrl+click to open")
+                            : editor.hoveredLinkUrl
                         font.family: backend.editorFont
                         font.pixelSize: win.scaledSize(12)
                         elide: Text.ElideMiddle
                     }
                     width: Math.min(implicitWidth, win.width - 32)
+                }
+
+                // Ctrl+click follows the link under the pointer.
+                TapHandler {
+                    acceptedModifiers: Qt.ControlModifier
+                    acceptedButtons: Qt.LeftButton
+                    onTapped: function(eventPoint) {
+                        var url = editor.linkUrlUnder(eventPoint.position.x, eventPoint.position.y);
+                        if (url.length > 0)
+                            win.followLink(url, false);
+                    }
+                }
+
+                LinkCompleter {
+                    id: linkCompleter
+                    ui: win
+                    vaultApi: win.vaultApi
+                    onPicked: function(row) { win.acceptLinkCompletion(row); }
                 }
 
                 Component.onCompleted: {
@@ -1223,9 +1794,9 @@ ApplicationWindow {
             objectName: "readerScroll"
             visible: win.readMode
             anchors.fill: parent
-            anchors.leftMargin: 24
-            anchors.rightMargin: 24
-            anchors.topMargin: win.footerHeight
+            anchors.leftMargin: 24 + win.leftPanelWidth
+            anchors.rightMargin: 24 + win.rightPanelWidth
+            anchors.topMargin: win.footerHeight + win.tabBarHeight
             anchors.bottomMargin: win.footerHeight
             clip: true
             contentWidth: width
@@ -1281,7 +1852,7 @@ ApplicationWindow {
                 // Links open while reading; once editing, a click places the caret.
                 onLinkActivated: function(link) {
                     if (reader.readOnly)
-                        Qt.openUrlExternally(link);
+                        win.followLink(link, false);
                 }
 
                 Keys.onPressed: function(event) {
@@ -1323,9 +1894,22 @@ ApplicationWindow {
             id: footerStatus
             anchors.left: parent.left
             anchors.bottom: parent.bottom
-            anchors.leftMargin: 12
+            anchors.leftMargin: 12 + win.leftPanelWidth
             anchors.bottomMargin: 10
             spacing: win.scaledSize(12)
+
+            FooterIconButton {
+                objectName: "leftPanelToggle"
+                visible: win.vaultApi !== null
+                iconName: "panel-left"
+                size: win.scaledSize(16)
+                iconColor: win.leftPanelWidth > 0 ? win.textColor : win.mutedColor
+                opacity: win.leftPanelWidth > 0 ? 0.9 : 0.55
+                tooltip: qsTr("Files and Search")
+                tooltipColor: win.panelColor
+                tooltipTextColor: win.textColor
+                onClicked: win.toggleLeftPanel()
+            }
 
             // Brighter while there are unsaved changes, as in Plain.
             FooterIconButton {
@@ -1418,10 +2002,64 @@ ApplicationWindow {
             onClosed: (win.readMode ? reader : editor).forceActiveFocus()
         }
 
-        Label {
+        Row {
+            anchors.right: wordCountLabel.left
+            anchors.rightMargin: win.scaledSize(12)
+            anchors.verticalCenter: wordCountLabel.verticalCenter
+            spacing: win.scaledSize(12)
+            visible: win.vaultApi !== null
+
+            Label {
+                objectName: "backlinkCount"
+                visible: win.hasVault && win.vaultApi.contains(win.currentPath)
+                text: qsTr("%n backlinks", "", win.backlinkCount)
+                color: win.mutedColor
+                opacity: 0.75
+                font.family: "IBM Plex Mono"
+                font.pixelSize: win.scaledSize(11)
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        if (!win.rightOpen)
+                            win.toggleRightPanel();
+                        if (infoSidebar.item)
+                            infoSidebar.item.mode = "links";
+                    }
+                }
+            }
+            Label {
+                objectName: "characterCount"
+                text: qsTr("%n characters", "", editor.length)
+                color: win.mutedColor
+                opacity: 0.75
+                font.family: "IBM Plex Mono"
+                font.pixelSize: win.scaledSize(11)
+            }
+        }
+
+        FooterIconButton {
+            objectName: "rightPanelToggle"
+            visible: win.vaultApi !== null
             anchors.right: parent.right
             anchors.bottom: parent.bottom
-            anchors.rightMargin: 12
+            anchors.rightMargin: 12 + win.rightPanelWidth
+            anchors.bottomMargin: 10
+            iconName: "panel-right"
+            size: win.scaledSize(16)
+            iconColor: win.rightPanelWidth > 0 ? win.textColor : win.mutedColor
+            opacity: win.rightPanelWidth > 0 ? 0.9 : 0.55
+            tooltip: qsTr("Outline, Links and Properties")
+            tooltipColor: win.panelColor
+            tooltipTextColor: win.textColor
+            onClicked: win.toggleRightPanel()
+        }
+
+        Label {
+            id: wordCountLabel
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.rightMargin: 12 + (win.vaultApi !== null ? win.scaledSize(16) + 16 : 0) + win.rightPanelWidth
             anchors.bottomMargin: 10
             text: qsTr("%n Words", "", backend.wordCount)
             color: win.mutedColor
@@ -1435,9 +2073,9 @@ ApplicationWindow {
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.topMargin: 12
-            anchors.leftMargin: 12
-            anchors.rightMargin: 12
+            anchors.topMargin: 12 + win.tabBarHeight
+            anchors.leftMargin: 12 + win.leftPanelWidth
+            anchors.rightMargin: 12 + win.rightPanelWidth
             height: win.scaledSize(win.replaceOpen ? 104 : 56)
             visible: win.searchOpen
             z: 10
@@ -1598,6 +2236,118 @@ ApplicationWindow {
                 }
             }
         }
+
+        Loader {
+            id: tabStrip
+            active: win.vaultApi !== null
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: win.leftPanelWidth
+            anchors.rightMargin: win.rightPanelWidth
+            height: win.tabBarHeight
+            sourceComponent: TabStrip {
+                ui: win
+                tabs: win.tabs
+                current: win.currentTab
+                modified: backend.modified
+                onActivated: function(index) { win.activateTab(index); }
+                onCloseRequested: function(index) { win.closeTab(index); }
+            }
+        }
+
+        Loader {
+            id: vaultSidebar
+            active: win.vaultApi !== null && win.leftPanelWidth > 0
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            anchors.left: parent.left
+            width: win.leftPanelWidth
+            sourceComponent: VaultSidebar {
+                ui: win
+                vaultApi: win.vaultApi
+                currentPath: win.currentPath
+                expanded: win.expandedFolders
+                onOpenRequested: function(absolute, newTab) { win.openPath(absolute, newTab); }
+                onJumpRequested: function(absolute, position, length) {
+                    win.openPath(absolute, false, { position: position, length: length });
+                }
+                onNewNoteRequested: function(folder) { win.askNewNote(folder, folder.length > 0); }
+                onNewFolderRequested: function(folder) { win.askNewFolder(folder); }
+                onTrashRequested: function(path, isFolder) { win.askTrash(path, isFolder); }
+                onOpenVaultRequested: {
+                    if (typeof filePicker !== "undefined" && filePicker)
+                        filePicker.openFolder(win.currentPath.length > 0
+                            ? win.currentPath.slice(0, win.currentPath.lastIndexOf("/")) : "");
+                }
+                onExpandedEdited: function(folders) { win.setExpandedFolders(folders); }
+                Component.onCompleted: reveal(win.currentPath)
+            }
+        }
+
+        Loader {
+            id: infoSidebar
+            active: win.vaultApi !== null && win.rightPanelWidth > 0
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            anchors.right: parent.right
+            width: win.rightPanelWidth
+            sourceComponent: InfoSidebar {
+                ui: win
+                hasVault: win.hasVault
+                outline: win.docOutline
+                backlinks: win.docBacklinks
+                outgoing: win.docOutgoing
+                properties: win.docProperties
+                mode: win.vaultApi ? String(win.vaultApi.setting("rightMode", "outline")) : "outline"
+                onModeChanged: if (win.vaultApi) win.vaultApi.setSetting("rightMode", mode)
+                onHeadingRequested: function(index, heading) { win.jumpToHeading(index, heading); }
+                onOpenRequested: function(absolute, newTab) { win.openPath(absolute, newTab); }
+                onJumpRequested: function(absolute, position, length) {
+                    win.openPath(absolute, false, { position: position, length: length });
+                }
+                onCreateRequested: function(target) {
+                    win.createNoteAndOpen(win.vaultApi.newNotePath(target, win.currentPath), false);
+                }
+            }
+        }
+    }
+
+    Timer {
+        id: infoRefresh
+        interval: 300
+        onTriggered: if (win.rightPanelWidth > 0) win.refreshInfo()
+    }
+
+    Connections {
+        target: win.vaultApi
+        function onIndexChanged() { infoRefresh.restart(); }
+        function onRootChanged() {
+            win.tabs = [{ path: win.currentPath }];
+            win.currentTab = 0;
+            win.restoreWorkspace();
+            win.saveWorkspace();
+        }
+    }
+
+    QuickSwitcher {
+        id: quickSwitcher
+        objectName: "quickSwitcher"
+        ui: win
+        vaultApi: win.vaultApi
+        onChosen: function(absolute, newTab) { win.openPath(absolute, newTab); }
+        onCreateRequested: function(name, newTab) {
+            win.createNoteAndOpen(win.vaultApi.newNotePath(name, win.currentPath), newTab);
+        }
+        onClosed: (win.readMode ? reader : editor).forceActiveFocus()
+    }
+
+    NamePrompt {
+        id: namePrompt
+        objectName: "namePrompt"
+        ui: win
+        onAccepted: function(text, context) { win.promptAccepted(text, context); }
+        onClosed: (win.readMode ? reader : editor).forceActiveFocus()
     }
 
     Component.onCompleted: {
@@ -1607,6 +2357,7 @@ ApplicationWindow {
         width = geometry.width;
         height = geometry.height;
         if (geometry.maximized) showMaximized();
+        restoreWorkspace();
     }
 
     Component.onDestruction: {

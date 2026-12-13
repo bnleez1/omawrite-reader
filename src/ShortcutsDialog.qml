@@ -40,7 +40,22 @@ Dialog {
         { key: "Ctrl+0", desc: qsTr("Reset Text Size") },
         { key: "Ctrl+scroll", desc: qsTr("Change Text Size") },
         { key: "Ctrl+? / Ctrl+/ / F1", desc: qsTr("Shortcuts") }
-    ]
+    ].concat(vaultShortcuts ? [
+        { key: "Ctrl+O", desc: qsTr("Quick Switcher (with a vault)") },
+        { key: "Ctrl+Shift+O", desc: qsTr("Open File") },
+        { key: "Ctrl+N", desc: qsTr("New Note (with a vault)") },
+        { key: "Ctrl+Shift+N", desc: qsTr("New Window") },
+        { key: "Ctrl+Shift+F", desc: qsTr("Search Vault") },
+        { key: "Ctrl+Shift+E", desc: qsTr("Toggle Files Sidebar") },
+        { key: "Ctrl+Shift+B", desc: qsTr("Toggle Outline, Links and Properties") },
+        { key: "Ctrl+W", desc: qsTr("Close Tab") },
+        { key: "Ctrl+Tab / Ctrl+Shift+Tab", desc: qsTr("Next / Previous Tab") },
+        { key: "Alt+Left / Alt+Right", desc: qsTr("Back / Forward") },
+        { key: "Ctrl+click", desc: qsTr("Follow Link in Edit Mode") },
+        { key: "[[", desc: qsTr("Link to a Note") }
+    ] : [])
+    // The vault's shortcuts, listed when the window has one.
+    property bool vaultShortcuts: false
 
     title: qsTr("Keyboard shortcuts")
     modal: true

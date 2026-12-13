@@ -98,8 +98,11 @@ Rectangle {
 
         Label {
             Layout.fillWidth: true
+            // Only the first scan of a vault, when there is no tree yet, says so.
+            // The periodic background rescans must not show it: the label takes
+            // a row in this layout, so toggling it shifts the whole tree.
             visible: text !== ""
-            text: panel.vault.indexing ? qsTr("Indexing…") : ""
+            text: panel.vault.indexing && tree.count === 0 ? qsTr("Indexing…") : ""
             color: panel.muted
         }
 

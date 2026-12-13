@@ -337,12 +337,175 @@ class OmawriteTest : public QObject {
 
 private slots:
     void initTestCase() {
-        QStandardPaths::setTestModeEnabled(true);
         QVERIFY(m_settingsDirectory.isValid());
+        qputenv("XDG_DATA_HOME", m_settingsDirectory.filePath(QStringLiteral("data")).toUtf8());
         QQuickStyle::setStyle(QStringLiteral("Material"));
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope,
                            m_settingsDirectory.path());
+    }
+
+    void vaultSearchLinksAndExternalUpdates() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QDir root(directory.path());
+        for (const QString &subdir : {QStringLiteral("First"), QStringLiteral("Second"),
+                                      QStringLiteral(".obsidian"), QStringLiteral("99_System/OpenBrain")})
+            QVERIFY(root.mkpath(subdir));
+        const QByteArray note = "---\ncourse: Writing\nvisibility: private\n---\n"
+            "# Start\n\n[[First/Topic#A heading|caption]]\n\n[[Topic]]\n\n"
+            "[PDF](First/paper.pdf)\n\n`[[Second/Topic]]`\n";
+        writeFile(root.filePath("Source.md"), note);
+        writeFile(root.filePath("First/Topic.md"), "# A heading\n\nUnique needle");
+        writeFile(root.filePath("Second/Topic.md"), "Something else");
+        writeFile(root.filePath("First/paper.pdf"), "test PDF");
+        writeFile(root.filePath(".obsidian/Internal.md"), "Hidden needle");
+        writeFile(root.filePath("99_System/OpenBrain/Secrets.md"), "Hidden needle");
+        writeFile(root.filePath("Test.sync-conflict-20261213.md"), "Hidden needle");
+        writeFile(root.filePath("Valid (2).md"), "Ordinary note");
+
+        Vault vault;
+        const auto restoreVault = qScopeGuard([] { QSettings().remove(QStringLiteral("vaultFolder")); });
+        QVERIFY(vault.select(QUrl::fromLocalFile(root.path())));
+        const QUrl source = QUrl::fromLocalFile(root.filePath("Source.md"));
+        const QUrl first = QUrl::fromLocalFile(root.filePath("First/Topic.md"));
+        const QUrl second = QUrl::fromLocalFile(root.filePath("Second/Topic.md"));
+        QTRY_COMPARE(vault.search("needle", true).size(), 1);
+        QCOMPARE(vault.search("needle", false).size(), 0);
+        QCOMPARE(vault.search("Valid (2)", false).size(), 1);
+        QCOMPARE(vault.backlinks(first).size(), 1);
+        QCOMPARE(vault.backlinks(second).size(), 0);
+        QCOMPARE(vault.browse("First").size(), 1);
+
+        const auto ambiguous = vault.follow(source, "write-wiki:Topic").value("candidates").toList();
+        QCOMPARE(ambiguous.size(), 2);
+        QCOMPARE(ambiguous.at(0).toMap().value("url").toUrl(), first);
+        const auto explicitLink = vault.follow(source, "write-wiki:First%2FTopic%23A%20heading");
+        QCOMPARE(explicitLink.value("heading").toString(), QStringLiteral("A heading"));
+        QCOMPARE(explicitLink.value("candidates").toList().first().toMap().value("url").toUrl(), first);
+        QCOMPARE(vault.follow(source, "First/paper.pdf").value("external").toUrl(),
+                 QUrl::fromLocalFile(root.filePath("First/paper.pdf")));
+        QVERIFY(vault.follow(source, "../other.md").contains("error"));
+        QVERIFY(vault.follow(source, "file:///etc/passwd").contains("error"));
+        QCOMPARE(Vault::properties(QString::fromUtf8(note)), QStringLiteral("course: Writing\nvisibility: private\n"));
+        const QString html = Backend::renderReadingHtml(Vault::withoutProperties(QString::fromUtf8(note)), {}, true);
+        QVERIFY(html.contains(QStringLiteral("write-wiki:First%2FTopic%23A%20heading")));
+        QVERIFY(html.contains(QStringLiteral(">caption</a>")));
+        QVERIFY(!html.contains(QStringLiteral("visibility: private")));
+        QCOMPARE(readFile(root.filePath("Source.md")), note);
+
+        QVERIFY(QFile::rename(first.toLocalFile(), root.filePath("First/Renamed.md")));
+        QTRY_COMPARE_WITH_TIMEOUT(vault.search("Renamed", false).size(), 1, 7000);
+        QVERIFY(vault.follow(source, "write-wiki:First%2FTopic").contains("error"));
+        QCOMPARE(vault.backlinks(second).size(), 1);
+    }
+
+    void makesDailyAndQuickCaptureNotesWithoutOverwriting() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QDir root(directory.path());
+        QVERIFY(root.mkpath("99_System/Templates/teaching"));
+        const QByteArray original = "---\nvisibility: private\ncourse: Writing\n---\n"
+            "{{date:YYYY-MM-DD}} {{date:YYYYMMDDHHmm}} {{date:dddd, MMMM D, YYYY}}\n"
+            "{{title}} <% tp.file.title %> <% tp.date.now(\"YYYY-MM-DD\") %>\n[[Topic]] ![[photo.png]]\n";
+        for (const QString &file : {
+                 QStringLiteral("teaching/Daily Note Template.md"), QStringLiteral("teaching/New Material Template.md"),
+                 QStringLiteral("teaching/New Page Template.md"), QStringLiteral("teaching/New Permanent Note Template.md"),
+                 QStringLiteral("teaching/New Assignment Template.md"), QStringLiteral("teaching/New Weekly Lesson Module Template.md"),
+                 QStringLiteral("teaching/Course Hub Template.md"), QStringLiteral("04_Substack_Draft.md")}) {
+            writeFile(root.filePath("99_System/Templates/" + file), original);
+        }
+        Vault vault;
+        const auto restoreVault = qScopeGuard([] { QSettings().remove(QStringLiteral("vaultFolder")); });
+        QVERIFY(vault.select(QUrl::fromLocalFile(root.path())));
+        const QDateTime now(QDate(2026, 12, 13), QTime(9, 30));
+        const QString daily = root.filePath("05_Knowledge_Base/Journal/2026/2026-12-13.md");
+        QCOMPARE(vault.create("daily", {}, now).value("url").toUrl().toLocalFile(), daily);
+        const QByteArray generated = readFile(daily);
+        QVERIFY(generated.contains("2026-12-13 202612130930 Sunday, December 13, 2026"));
+        QVERIFY(generated.contains("visibility: private"));
+        QVERIFY(generated.contains("[[Topic]] ![[photo.png]]"));
+        writeFile(daily, generated + "my edit");
+        QCOMPARE(vault.create("daily", {}, now).value("url").toUrl().toLocalFile(), daily);
+        QCOMPARE(readFile(daily), generated + "my edit");
+
+        const QHash<QString, QString> expected = {
+            {"material", "02_Creation/Active_Courses/Teaching_Materials/Proposal.md"},
+            {"page", "02_Creation/Concepts_&_Themes/Pages/Proposal.md"},
+            {"permanent", "05_Knowledge_Base/Permanent Notes/Proposal.md"},
+            {"assignment", "02_Creation/Active_Courses/Proposal.md"},
+            {"module", "02_Creation/Active_Courses/Week 4 - Proposal.md"},
+            {"course", "02_Creation/Active_Courses/Course Hub - Proposal.md"},
+            {"substack", "03_Outputs/Substack/Proposal.md"},
+        };
+        QCOMPARE(vault.captures().size(), expected.size());
+        for (const QVariant &item : vault.captures()) {
+            const QVariantMap capture = item.toMap();
+            const QString id = capture.value("id").toString();
+            QVariantMap values;
+            for (const QString &field : capture.value("fields").toStringList())
+                values.insert(field, field == "Week Number" ? "4" : "Proposal");
+            const auto result = vault.create(id, values, now);
+            QVERIFY2(!result.contains("error"), qPrintable(result.value("error").toString()));
+            const QString path = result.value("url").toUrl().toLocalFile();
+            QCOMPARE(path, root.filePath(expected.value(id)));
+            const QByteArray contents = readFile(path);
+            QVERIFY(contents.contains(QFileInfo(path).completeBaseName().toUtf8()));
+            QVERIFY(!contents.contains("<%"));
+        }
+        QVERIFY(vault.create("page", {{"Page name", "../escape"}}, now).contains("error"));
+        QCOMPARE(readFile(root.filePath("99_System/Templates/teaching/Daily Note Template.md")), original);
+    }
+
+    void vaultReaderFollowsLinksAndKeepsMarkdownSource() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString first = directory.filePath("Start.md");
+        const QString second = directory.filePath("Next.md");
+        const QByteArray markdown = "---\ncourse: Teaching\nvisibility: private\n---\n\n"
+            "[[Next#Target|next note]]\n\n![[picture.png]]\n";
+        writeFile(first, markdown);
+        writeFile(second, "# Opening\n\nSome text.\n\n## Target\n\nRead here.\n");
+        Backend backend;
+        const auto restoreVault = qScopeGuard([] { QSettings().remove(QStringLiteral("vaultFolder")); });
+        QVERIFY(backend.vault()->select(QUrl::fromLocalFile(directory.path())));
+        QTRY_COMPARE(backend.vault()->search("", false).size(), 2);
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(QFINDTESTDATA("../src/Main.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        window->show();
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        QVERIFY(backend.open(QUrl::fromLocalFile(first)));
+        QObject *reader = window->findChild<QObject *>("readerView");
+        QVERIFY(reader);
+        QVERIFY(window->property("readMode").toBool());
+        QVERIFY(QMetaObject::invokeMethod(reader, "linkActivated", Q_ARG(QString, "write-wiki:Next%23Target")));
+        QTRY_COMPARE(backend.fileUrl().toLocalFile(), second);
+        QVERIFY2(!backend.status().contains("Heading not found"), qPrintable(backend.status()));
+        QCOMPARE(readFile(first), markdown);
+        auto *readerDocument = qobject_cast<QQuickTextDocument *>(reader->property("textDocument").value<QObject *>());
+        QVERIFY(readerDocument);
+        QVERIFY(backend.headingPosition(readerDocument, "target") > 0);
+
+        QVERIFY(QMetaObject::invokeMethod(window, "goHistory", Q_ARG(QVariant, -1)));
+        QTRY_COMPARE(backend.fileUrl().toLocalFile(), first);
+        QVERIFY(QMetaObject::invokeMethod(window, "setReadMode", Q_ARG(QVariant, false)));
+        backend.replaceRange(backend.documentText().size(), backend.documentText().size(), "\nTyped in Write.");
+        QVERIFY(backend.modified());
+        QVERIFY(QMetaObject::invokeMethod(window, "goHistory", Q_ARG(QVariant, 1)));
+        QObject *dialog = window->findChild<QObject *>("unsavedChangesDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_VERIFY(!dialog->property("opened").toBool());
+        QCOMPARE(backend.fileUrl().toLocalFile(), first);
+        backend.save();
+        QCOMPARE(readFile(first), markdown + "\nTyped in Write.");
     }
 
     void countsWords() {

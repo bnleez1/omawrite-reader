@@ -35,14 +35,22 @@ ApplicationWindow {
     readonly property int editorWidth: Math.min(
         Math.round(writerFontMetrics.averageCharacterWidth * 65),
         Math.max(360, width - Math.round(writerFontMetrics.averageCharacterWidth * 20)),
-        Math.max(0, width - 48))
+        Math.max(0, width - 48 - (vaultPanel.visible ? vaultPanel.width : 0)))
     property bool closeConfirmed: false
     property bool searchOpen: false
     property bool searchUpdating: false
     property bool searchReplacing: false
     property var searchMatches: []
     property int searchMatchIndex: -1
-    property url pendingOpenUrl
+    readonly property var vault: backend.vault
+    readonly property bool vaultOpen: String(vault.root) !== ""
+    readonly property bool vaultNote: vaultOpen && vault.contains(backend.fileUrl)
+    property bool vaultSidebarOpen: true
+    property var pendingNavigation
+    property var pendingCapture
+    property var priorNotes: []
+    property var nextNotes: []
+    property string noteProperties: ""
     property string pendingAction: ""
     property bool replaceOpen: false
     property bool awaitingPendingSave: false
@@ -55,8 +63,8 @@ ApplicationWindow {
     property bool applyingReaderEdits: false
 
     onVisibilityChanged: {
-        if (visibility !== Window.Hidden && visibility !== Window.Minimized)
-            lastWindowVisibility = visibility;
+        if (win.visibility !== Window.Hidden && win.visibility !== Window.Minimized)
+            lastWindowVisibility = win.visibility;
     }
 
     Material.theme: darkMode ? Material.Dark : Material.Light
@@ -77,6 +85,7 @@ ApplicationWindow {
     function renderReader() {
         readerLoading = true;
         reader.text = backend.readingHtml(String(backend.themeAccent));
+        noteProperties = vaultNote ? vault.properties(backend.documentText()) : "";
         readerLoading = false;
     }
 
@@ -124,23 +133,123 @@ ApplicationWindow {
     }
 
     function requestOpen(url) {
-        if (!backend.modified) {
-            backend.open(url);
-            return;
-        }
-        pendingOpenUrl = url;
-        pendingAction = "open";
-        unsavedChangesDialog.open();
+        pendingNavigation = { url: url, heading: "", saved: null, direction: 0, reopen: true };
+        confirmAction("open");
+    }
+
+    function requestNavigation(url, heading, saved, direction) {
+        pendingNavigation = { url: url, heading: heading, saved: saved, direction: direction };
+        confirmAction("open");
+    }
+
+    function requestCapture(kind, values) {
+        pendingCapture = { kind: kind, values: values };
+        confirmAction("capture");
+    }
+
+    function confirmAction(action) {
+        flushReaderEdits();
+        pendingAction = action;
+        if (backend.modified)
+            unsavedChangesDialog.open();
+        else
+            completePendingAction();
     }
 
     function completePendingAction() {
-        var action = pendingAction;
+        const action = pendingAction;
         pendingAction = "";
         if (action === "close") {
             closeConfirmed = true;
             close();
         } else if (action === "open") {
-            backend.open(pendingOpenUrl);
+            navigate(pendingNavigation);
+        } else if (action === "capture") {
+            const result = vault.createNote(pendingCapture.kind, pendingCapture.values);
+            if (result.error)
+                backend.setStatus(result.error);
+            else
+                navigate({ url: result.url, heading: "", saved: null, direction: 0 });
+        }
+    }
+
+    function navigate(target) {
+        const current = {
+            url: backend.fileUrl,
+            reading: readMode,
+            position: readMode ? readerFlick.contentY : editorFlick.contentY,
+            cursor: editor.cursorPosition
+        };
+        const different = String(current.url) !== String(target.url);
+        if ((different || target.reopen) && !backend.open(target.url))
+            return;
+        const track = (different || target.heading.length > 0 || target.direction !== 0)
+            && String(current.url) !== "" && (vault.contains(current.url) || vault.contains(target.url));
+        if (track) {
+            if (target.direction < 0) {
+                priorNotes = priorNotes.slice(0, -1);
+                nextNotes = nextNotes.concat(current);
+            } else if (target.direction > 0) {
+                nextNotes = nextNotes.slice(0, -1);
+                priorNotes = priorNotes.concat(current);
+            } else {
+                priorNotes = priorNotes.concat(current).slice(-100);
+                nextNotes = [];
+            }
+        }
+        if (target.saved) {
+            setReadMode(target.saved.reading);
+            if (!target.saved.reading)
+                editor.cursorPosition = Math.min(target.saved.cursor, editor.length);
+            Qt.callLater(function() {
+                if (String(target.url) !== String(backend.fileUrl))
+                    return;
+                const view = target.saved.reading ? readerFlick : editorFlick;
+                view.contentY = Math.max(0, Math.min(target.saved.position, view.contentHeight - view.height));
+            });
+        } else if (target.heading.length > 0) {
+            setReadMode(true);
+            const position = backend.headingPosition(reader.textDocument, target.heading);
+            if (position < 0) {
+                backend.setStatus(qsTr("Heading not found: %1").arg(target.heading));
+            } else {
+                Qt.callLater(function() {
+                    if (String(target.url) !== String(backend.fileUrl))
+                        return;
+                    const y = reader.y + reader.positionToRectangle(position).y;
+                    readerFlick.contentY = Math.max(0, Math.min(y, readerFlick.contentHeight - readerFlick.height));
+                });
+            }
+        }
+    }
+
+    function goHistory(direction) {
+        const history = direction < 0 ? priorNotes : nextNotes;
+        if (history.length) {
+            const entry = history[history.length - 1];
+            requestNavigation(entry.url, "", entry, direction);
+        }
+    }
+
+    function openExternalLink(url) {
+        if (!Qt.openUrlExternally(url))
+            backend.setStatus(qsTr("Could not open this link."));
+    }
+
+    function followReadLink(link) {
+        if (!vaultNote) {
+            Qt.openUrlExternally(link);
+            return;
+        }
+        const result = vault.follow(backend.fileUrl, link);
+        if (result.error) {
+            backend.setStatus(result.error);
+        } else if (result.external) {
+            openExternalLink(result.external);
+        } else if (result.candidates.length === 1) {
+            requestNavigation(result.candidates[0].url, result.heading, null, 0);
+        } else {
+            vaultPanel.showCandidates(result.candidates, result.heading);
         }
     }
 
@@ -331,6 +440,35 @@ ApplicationWindow {
     }
 
     Shortcut {
+        sequence: "Ctrl+Shift+O"
+        onActivated: vaultPanel.chooseFolder()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+Shift+P"
+        enabled: win.vaultOpen
+        onActivated: vaultPanel.showSearch(false)
+    }
+
+    Shortcut {
+        sequence: "Ctrl+Shift+F"
+        enabled: win.vaultOpen
+        onActivated: vaultPanel.showSearch(true)
+    }
+
+    Shortcut {
+        sequence: "Alt+Left"
+        enabled: win.priorNotes.length > 0
+        onActivated: win.goHistory(-1)
+    }
+
+    Shortcut {
+        sequence: "Alt+Right"
+        enabled: win.nextNotes.length > 0
+        onActivated: win.goHistory(1)
+    }
+
+    Shortcut {
         sequence: "Ctrl+N"
         onActivated: backend.newWindow()
     }
@@ -404,6 +542,7 @@ ApplicationWindow {
         function onFileOpened() {
             readerSync.stop();
             win.readEditsAllowed = false;
+            win.noteProperties = win.vaultNote ? win.vault.properties(backend.documentText()) : "";
             editor.cursorPosition = 0;
             editorFlick.scrollTo(0);
             if (win.searchOpen) {
@@ -437,6 +576,20 @@ ApplicationWindow {
             externalChangeDialog.deleted = deleted;
             externalChangeDialog.locallyModified = locallyModified;
             externalChangeDialog.open();
+        }
+    }
+
+    Connections {
+        target: win.vault
+        function onRootChanged() {
+            win.flushReaderEdits();
+            win.readEditsAllowed = false;
+            win.priorNotes = [];
+            win.nextNotes = [];
+            win.vaultSidebarOpen = true;
+            win.noteProperties = win.vaultNote ? win.vault.properties(backend.documentText()) : "";
+            if (win.readMode)
+                win.renderReader();
         }
     }
 
@@ -550,17 +703,98 @@ ApplicationWindow {
         LayoutMirroring.enabled: Qt.application.layoutDirection === Qt.RightToLeft
         LayoutMirroring.childrenInherit: true
 
+        RowLayout {
+            id: vaultBar
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: 12
+            anchors.rightMargin: 12
+            height: win.vaultOpen ? 42 : 32
+            ToolButton {
+                text: win.vaultOpen ? qsTr("Vault") : qsTr("Open Vault…")
+                checkable: win.vaultOpen
+                checked: win.vaultOpen && win.vaultSidebarOpen
+                onClicked: {
+                    if (win.vaultOpen)
+                        win.vaultSidebarOpen = checked;
+                    else
+                        vaultPanel.chooseFolder();
+                }
+            }
+            ToolButton {
+                visible: win.vaultOpen
+                text: "←"
+                Accessible.name: qsTr("Back")
+                enabled: win.priorNotes.length > 0
+                onClicked: win.goHistory(-1)
+            }
+            ToolButton {
+                visible: win.vaultOpen
+                text: "→"
+                Accessible.name: qsTr("Forward")
+                enabled: win.nextNotes.length > 0
+                onClicked: win.goHistory(1)
+            }
+            ToolButton {
+                visible: win.vaultOpen
+                text: qsTr("Open note")
+                onClicked: vaultPanel.showSearch(false)
+            }
+            ToolButton {
+                visible: win.vaultOpen
+                text: qsTr("Search")
+                onClicked: vaultPanel.showSearch(true)
+            }
+            Item { Layout.fillWidth: true }
+            ToolButton {
+                visible: win.vaultOpen
+                text: qsTr("Today")
+                onClicked: win.requestCapture("daily", {})
+            }
+            ToolButton {
+                visible: win.vaultOpen
+                text: qsTr("New from template")
+                onClicked: vaultPanel.showCapture()
+            }
+        }
+
+        VaultPanel {
+            id: vaultPanel
+            visible: win.vaultOpen && win.vaultSidebarOpen
+            anchors.top: vaultBar.bottom
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: win.footerHeight
+            anchors.left: parent.left
+            width: Math.min(300, win.width * 0.35)
+            color: win.panelColor
+            foreground: win.textColor
+            muted: win.mutedColor
+            vault: win.vault
+            currentNote: backend.fileUrl
+            propertiesText: win.noteProperties
+            onNavigate: (target, heading) => win.requestNavigation(target, heading, null, 0)
+            onOpenExternal: target => win.openExternalLink(target)
+            onCreateNote: (kind, values) => win.requestCapture(kind, values)
+            onShowStatus: message => backend.setStatus(message)
+            onEditProperties: {
+                win.setReadMode(false);
+                editor.cursorPosition = 0;
+                editorFlick.contentY = 0;
+            }
+        }
+
         Flickable {
             id: editorFlick
             objectName: "editorScroll"
             visible: !win.readMode
             anchors.fill: parent
-            anchors.leftMargin: 24
+            anchors.leftMargin: 24 + (vaultPanel.visible ? vaultPanel.width : 0)
             anchors.rightMargin: 24
             // Inset the scrolling area by the footer strip at both ends, so
             // scrolled text never runs under the footer buttons, status, or
             // word count, and stops just as far short of the top edge.
-            anchors.topMargin: win.footerHeight
+            anchors.topMargin: Math.max(win.footerHeight, vaultBar.height)
             anchors.bottomMargin: win.footerHeight
             clip: true
             contentWidth: width
@@ -1136,6 +1370,8 @@ ApplicationWindow {
                     if (win.searchUpdating)
                         return;
                     var contentChanged = backend.editorTextChanged();
+                    if (contentChanged && win.vaultNote)
+                        win.noteProperties = win.vault.properties(backend.documentText());
                     if (win.searchOpen && contentChanged && !win.searchReplacing)
                         win.updateSearch(false);
                 }
@@ -1223,9 +1459,9 @@ ApplicationWindow {
             objectName: "readerScroll"
             visible: win.readMode
             anchors.fill: parent
-            anchors.leftMargin: 24
+            anchors.leftMargin: 24 + (vaultPanel.visible ? vaultPanel.width : 0)
             anchors.rightMargin: 24
-            anchors.topMargin: win.footerHeight
+            anchors.topMargin: Math.max(win.footerHeight, vaultBar.height)
             anchors.bottomMargin: win.footerHeight
             clip: true
             contentWidth: width
@@ -1281,7 +1517,7 @@ ApplicationWindow {
                 // Links open while reading; once editing, a click places the caret.
                 onLinkActivated: function(link) {
                     if (reader.readOnly)
-                        Qt.openUrlExternally(link);
+                        win.followReadLink(link);
                 }
 
                 Keys.onPressed: function(event) {
@@ -1304,7 +1540,9 @@ ApplicationWindow {
                     if (!editingKey)
                         return;
                     event.accepted = true;
-                    if (backend.documentText().length === 0)
+                    if (win.vaultNote)
+                        backend.setStatus(qsTr("Use Edit Mode to change a vault note."));
+                    else if (backend.documentText().length === 0)
                         win.allowReadEdits();
                     else
                         readEditDialog.open();

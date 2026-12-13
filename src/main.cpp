@@ -100,8 +100,12 @@ int main(int argc, char *argv[]) {
     backend.setParentWindow(qobject_cast<QWindow *>(engine.rootObjects().constFirst()));
 
     const QStringList args = app.arguments();
-    if (args.size() > 1)
+    if (args.size() > 2 && args.at(1) == QLatin1String("--vault")) {
+        if (!backend.vault()->select(QUrl::fromLocalFile(args.at(2))))
+            backend.setStatus(QObject::tr("Could not open this vault folder."));
+    } else if (args.size() > 1) {
         backend.openOrStartFile(QUrl::fromLocalFile(args.at(1)));
+    }
 
     return app.exec();
 }

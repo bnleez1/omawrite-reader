@@ -11,6 +11,7 @@
 #include <QUrl>
 #include <QVariantList>
 #include <memory>
+#include "vault.h"
 
 class QQuickTextDocument;
 class QTextDocument;
@@ -23,6 +24,7 @@ class QLockFile;
 
 class Backend : public QObject {
     Q_OBJECT
+    Q_PROPERTY(Vault *vault READ vault CONSTANT)
     Q_PROPERTY(QUrl fileUrl READ fileUrl NOTIFY fileUrlChanged)
     Q_PROPERTY(QString fileName READ fileName NOTIFY fileUrlChanged)
     Q_PROPERTY(bool modified READ modified NOTIFY modifiedChanged)
@@ -46,6 +48,7 @@ public:
 
     void setParentWindow(QWindow *window);
 
+    Vault *vault() { return &m_vault; }
     QUrl fileUrl() const { return m_fileUrl; }
     QString fileName() const;
 
@@ -80,7 +83,7 @@ public:
     Q_INVOKABLE void attachDocument(QObject *textDocument);
     Q_INVOKABLE void openDialog();
     Q_INVOKABLE QString suggestedOpenDirectory() const;
-    Q_INVOKABLE void open(const QUrl &url);
+    Q_INVOKABLE bool open(const QUrl &url);
     void openOrStartFile(const QUrl &url);
     Q_INVOKABLE void save();
     Q_INVOKABLE void saveAsDialog();
@@ -98,8 +101,9 @@ public:
     // Read mode shows the document rendered, raw HTML included, and can be
     // edited there; its edits come back to the source as plain Markdown.
     Q_INVOKABLE QString readingHtml(const QString &linkColor) const;
+    Q_INVOKABLE int headingPosition(QQuickTextDocument *reading, const QString &heading) const;
     Q_INVOKABLE QString markdownFromReading(QQuickTextDocument *reading) const;
-    static QString renderReadingHtml(const QString &markdown, const QString &linkColor);
+    static QString renderReadingHtml(const QString &markdown, const QString &linkColor, bool wikilinks = false);
     static QString readingMarkdown(const QTextDocument &reading);
     Q_INVOKABLE void newWindow();
     Q_INVOKABLE QString clipboardUrl() const;
@@ -172,6 +176,7 @@ private:
     void loadOmarchyTheme();
     void watchOmarchyTheme();
 
+    Vault m_vault;
     QUrl m_fileUrl;
     bool m_modified = false;
     QString m_status;

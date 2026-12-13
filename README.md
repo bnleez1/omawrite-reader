@@ -51,6 +51,20 @@ Updates to the `omawrite` package don't reach this copy; rebuild from this repos
 to update it. Building needs `md4c` as well as the requirements below. On Arch it is
 already installed as a dependency of `qt6-base`.
 
+### Vault mode
+
+Select **Open Vault** and choose an existing Markdown folder, or launch
+`omawrite --vault "/path/to/vault"`. Write remembers your choice on this computer.
+
+- **Ctrl+Shift+P** opens a note by name or path. **Ctrl+Shift+F** searches note contents.
+- In reading mode, relative Markdown links and Obsidian wikilinks open within Write.
+  Ambiguous links show matching paths. **Alt+Left** and **Alt+Right** restore your reading position.
+- Use the sidebar for backlinks and YAML properties. Switch to Markdown Edit Mode to change a vault note.
+- **Today** and **New from template** use the journal and templates in the vault. The seven capture actions
+  expect the existing folder layout and templates under `99_System/Templates/`. Existing notes are reopened.
+- Vault notes remain ordinary files. File changes from external editors and Syncthing appear in the
+  background index. Files in hidden folders and Syncthing conflict copies are skipped.
+
 ### Automatic updates (optional)
 
 [`contrib/auto-update/`](contrib/auto-update) has a script and a weekly systemd user

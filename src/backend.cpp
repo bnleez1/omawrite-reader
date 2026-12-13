@@ -388,27 +388,26 @@ QString Backend::suggestedOpenDirectory() const {
     return QDir::homePath();
 }
 
-void Backend::open(const QUrl &url) {
+bool Backend::open(const QUrl &url) {
     if (!url.isLocalFile()) {
         setStatus(tr("Only local files can be opened."));
-        return;
+        return false;
     }
 
     const QString targetName = QFileInfo(url.toLocalFile()).fileName();
     QFile file(url.toLocalFile());
     if (!file.open(QIODevice::ReadOnly)) {
         setStatus(tr("Could not open %1.").arg(targetName));
-        return;
+        return false;
     }
 
     const QByteArray raw = file.readAll();
     if (file.error() != QFileDevice::NoError) {
         setStatus(tr("Could not open %1.").arg(targetName));
-        return;
+        return false;
     }
     const DecodedFile decoded = decodeFileContents(raw);
     loadDocumentText(decoded.text);
-    emit fileOpened();
     clearRecovery();
     setKnownFileContents(decoded.contents, decoded.text);
     m_autoSaveSuspended = false;
@@ -424,6 +423,8 @@ void Backend::open(const QUrl &url) {
         setStatus(tr("Opened %1. Auto-save is off to keep its encoding and line endings.")
                       .arg(fileName()));
     }
+    emit fileOpened();
+    return true;
 }
 
 void Backend::save() {
@@ -570,7 +571,7 @@ void Backend::copyAsHtml() {
     setStatus(tr("Copied as HTML."));
 }
 
-QString Backend::renderReadingHtml(const QString &markdown, const QString &linkColor) {
+QString Backend::renderReadingHtml(const QString &markdown, const QString &linkColor, bool wikilinks) {
     // md4c, unlike QTextDocument::setMarkdown, passes raw HTML through
     // untouched, so a document written in HTML reads as it would in a browser.
     const QByteArray input = markdown.toUtf8();
@@ -579,13 +580,36 @@ QString Backend::renderReadingHtml(const QString &markdown, const QString &linkC
             [](const MD_CHAR *text, MD_SIZE size, void *userdata) {
                 static_cast<QByteArray *>(userdata)->append(text, static_cast<qsizetype>(size));
             },
-            &output, MD_DIALECT_GITHUB, MD_HTML_FLAG_SKIP_UTF8_BOM);
+            &output, MD_DIALECT_GITHUB | (wikilinks ? MD_FLAG_WIKILINKS : 0), MD_HTML_FLAG_SKIP_UTF8_BOM);
+
+    QString body = QString::fromUtf8(output);
+    if (wikilinks) {
+        static const QRegularExpression links(
+            QStringLiteral(R"wiki(<x-wikilink data-target="([^"]*)">(.*?)</x-wikilink>)wiki"),
+            QRegularExpression::DotMatchesEverythingOption);
+        QString rendered;
+        qsizetype offset = 0;
+        auto matches = links.globalMatch(body);
+        while (matches.hasNext()) {
+            const auto match = matches.next();
+            QString target = match.captured(1);
+            target.replace(QLatin1String("&quot;"), QLatin1String("\""));
+            target.replace(QLatin1String("&lt;"), QLatin1String("<"));
+            target.replace(QLatin1String("&gt;"), QLatin1String(">"));
+            target.replace(QLatin1String("&amp;"), QLatin1String("&"));
+            rendered += body.sliced(offset, match.capturedStart() - offset)
+                + QStringLiteral("<a href=\"write-wiki:%1\">%2</a>")
+                    .arg(QString::fromLatin1(QUrl::toPercentEncoding(target)), match.captured(2));
+            offset = match.capturedEnd();
+        }
+        body = rendered + body.sliced(offset);
+    }
 
     QString style;
     if (QColor::isValidColorName(linkColor))
         style = QStringLiteral("<style>a { color: %1; }</style>").arg(linkColor);
     return QStringLiteral("<html><head>%1</head><body>%2</body></html>")
-        .arg(style, QString::fromUtf8(output));
+        .arg(style, body);
 }
 
 QString Backend::readingMarkdown(const QTextDocument &reading) {
@@ -708,7 +732,31 @@ QString Backend::readingMarkdown(const QTextDocument &reading) {
 }
 
 QString Backend::readingHtml(const QString &linkColor) const {
-    return renderReadingHtml(currentDocumentText(), linkColor);
+    const bool inVault = m_vault.contains(m_fileUrl);
+    const QString markdown = currentDocumentText();
+    return renderReadingHtml(inVault ? Vault::withoutProperties(markdown) : markdown, linkColor, inVault);
+}
+
+int Backend::headingPosition(QQuickTextDocument *reading, const QString &heading) const {
+    if (!reading || !reading->textDocument())
+        return -1;
+    static const QRegularExpression punctuation(QStringLiteral(R"([^\p{L}\p{N}_\-\s])"));
+    static const QRegularExpression spaces(QStringLiteral(R"(\s+)"));
+    const auto slug = [](QString text) {
+        return text.toCaseFolded().remove(punctuation).simplified().replace(spaces, QStringLiteral("-"));
+    };
+    QHash<QString, int> duplicateSlugs;
+    for (QTextBlock block = reading->textDocument()->firstBlock(); block.isValid(); block = block.next()) {
+        if (!block.blockFormat().headingLevel())
+            continue;
+        const QString title = block.text();
+        const QString base = slug(title);
+        const int duplicate = duplicateSlugs[base]++;
+        const QString anchor = duplicate == 0 ? base : base + QLatin1Char('-') + QString::number(duplicate);
+        if (title.compare(heading, Qt::CaseInsensitive) == 0 || anchor == heading.toCaseFolded())
+            return block.position();
+    }
+    return -1;
 }
 
 QString Backend::markdownFromReading(QQuickTextDocument *reading) const {

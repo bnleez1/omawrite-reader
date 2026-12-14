@@ -10,6 +10,7 @@
         <file alias="ReadEditDialog.qml">ReadEditDialog.qml</file>
         <file alias="FontPicker.qml">FontPicker.qml</file>
         <file alias="VaultSidebar.qml">VaultSidebar.qml</file>
+        <file alias="VaultTools.qml">VaultTools.qml</file>
         <file alias="PdfViewer.qml">PdfViewer.qml</file>
         <file alias="InfoSidebar.qml">InfoSidebar.qml</file>
         <file alias="TabStrip.qml">TabStrip.qml</file>
@@ -17,6 +18,7 @@
         <file alias="LinkCompleter.qml">LinkCompleter.qml</file>
         <file alias="NamePrompt.qml">NamePrompt.qml</file>
         <file alias="EditorMutations.js">EditorMutations.js</file>
+        <file alias="MarkdownTables.js">MarkdownTables.js</file>
         <file alias="fonts/IBMPlexMono-Regular.ttf">../fonts/IBMPlexMono-Regular.ttf</file>
         <file alias="fonts/IBMPlexMono-Italic.ttf">../fonts/IBMPlexMono-Italic.ttf</file>
         <file alias="fonts/IBMPlexMono-Bold.ttf">../fonts/IBMPlexMono-Bold.ttf</file>

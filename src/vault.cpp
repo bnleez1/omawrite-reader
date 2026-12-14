@@ -152,6 +152,78 @@ QString cleanHeading(QString text) {
     return text.trimmed();
 }
 
+QList<Vault::Task> extractTasks(const QString &text) {
+    static const QRegularExpression checkbox(QStringLiteral(
+        R"(^[ \t]*(?:[-+*]|[0-9]{1,9}[.)])[ \t]+\[([ xX])\](?:[ \t]+(.*))?$)"));
+    static const QRegularExpression dueDate(QStringLiteral(R"(\s*📅\s*(\d{4}-\d{2}-\d{2})\b)"));
+    const int frontmatter = Vault::frontmatterLength(text);
+    QList<Vault::Task> tasks;
+    bool inFence = false;
+    for (const Line &line : splitLines(text)) {
+        if (line.start < frontmatter)
+            continue;
+        if (fenceLine(line.text)) {
+            inFence = !inFence;
+            continue;
+        }
+        const auto match = checkbox.match(line.text);
+        if (inFence || !match.hasMatch())
+            continue;
+        QString label = match.captured(2).trimmed();
+        const auto dateMatch = dueDate.match(label);
+        const QDate date = QDate::fromString(dateMatch.captured(1), Qt::ISODate);
+        if (date.isValid())
+            label.remove(dateMatch.capturedStart(), dateMatch.capturedLength());
+        tasks.append({line.text, label.trimmed(), date, line.start, int(match.capturedStart(1)),
+                      match.captured(1) != QLatin1String(" ")});
+    }
+    return tasks;
+}
+
+struct DailyNotes {
+    QString folder;
+    QString format = QStringLiteral("yyyy-MM-dd");
+};
+
+DailyNotes readDailyNotes(const QString &root) {
+    DailyNotes result;
+    QFile file(QDir(root).filePath(QStringLiteral(".obsidian/daily-notes.json")));
+    if (!file.open(QIODevice::ReadOnly))
+        return result;
+    const auto settings = QJsonDocument::fromJson(file.readAll()).object();
+    const QString folder = settings.value(QStringLiteral("folder")).toString();
+    const auto parts = folder.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    if (!QDir::isAbsolutePath(folder) && std::none_of(parts.begin(), parts.end(),
+            [](const QString &part) { return part.startsWith(QLatin1Char('.')); }))
+        result.folder = folder;
+    QString format = settings.value(QStringLiteral("format")).toString();
+    static const QRegularExpression supported(QStringLiteral(R"(^(?:YYYY|YY|MMMM|MMM|MM|M|DD|D|dddd|ddd|[-_ .])+$)"));
+    if (format.contains(QLatin1String("YYYY")) && format.contains(QLatin1Char('M'))
+        && format.contains(QLatin1Char('D')) && supported.match(format).hasMatch()) {
+        format.replace(QLatin1String("Y"), QLatin1String("y")).replace(QLatin1String("D"), QLatin1String("d"));
+        result.format = format;
+    }
+    return result;
+}
+
+QString dailyPath(const QString &root, const DailyNotes &settings, const QDate &date) {
+    if (root.isEmpty() || !date.isValid())
+        return {};
+    const QString folder = QDir(root).absoluteFilePath(settings.folder);
+    const QString path = QDir::cleanPath(QDir(folder).filePath(date.toString(settings.format) + QStringLiteral(".md")));
+    const QString canonicalRoot = QFileInfo(root).canonicalFilePath();
+    // Check the closest existing ancestor so a symlink cannot redirect
+    // creation outside the vault when the note or folder is still missing.
+    QFileInfo existing(path);
+    while (!existing.exists() && !existing.isSymLink())
+        existing = QFileInfo(existing.absolutePath());
+    const QString canonical = existing.canonicalFilePath();
+    if (canonicalRoot.isEmpty() || canonical.isEmpty()
+        || (canonical != canonicalRoot && !canonical.startsWith(canonicalRoot + QLatin1Char('/'))))
+        return {};
+    return path;
+}
+
 } // namespace
 
 Vault::Vault(QObject *parent)
@@ -309,6 +381,7 @@ Vault::Index Vault::scan(const QString &root, const Index &previous) {
                 note.text = readText(info.absoluteFilePath());
                 note.words = Backend::countWords(note.text.mid(frontmatterLength(note.text)));
                 note.links = extractLinks(note.text);
+                note.tasks = extractTasks(note.text);
             }
         }
         index.notes.insert(rel, note);
@@ -950,6 +1023,59 @@ QString Vault::templateText(const QString &absolute, const QString &notePath) co
         offset = match.capturedEnd();
     }
     return result + source.mid(offset);
+}
+
+QVariantList Vault::tasks(bool completed) const {
+    using Entry = QPair<const Note *, const Task *>;
+    QList<Entry> entries;
+    for (const Note &note : m_index->notes)
+        for (const Task &task : note.tasks)
+            if (task.completed == completed)
+                entries.append({&note, &task});
+
+    std::sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
+        const auto *left = a.second;
+        const auto *right = b.second;
+        if (left->due.isValid() != right->due.isValid())
+            return left->due.isValid();
+        if (left->due != right->due)
+            return left->due < right->due;
+        if (a.first->rel != b.first->rel)
+            return a.first->rel < b.first->rel;
+        return left->position < right->position;
+    });
+
+    QVariantList rows;
+    for (const auto &[note, task] : std::as_const(entries)) {
+        rows.append(QVariantMap{{QStringLiteral("path"), absolutePath(note->rel)},
+                                {QStringLiteral("note"), stripMd(note->rel)},
+                                {QStringLiteral("text"), task->text},
+                                {QStringLiteral("line"), task->line},
+                                {QStringLiteral("due"), task->due.toString(Qt::ISODate)},
+                                {QStringLiteral("position"), task->position},
+                                {QStringLiteral("marker"), task->marker},
+                                {QStringLiteral("completed"), task->completed}});
+    }
+    return rows;
+}
+
+QString Vault::dailyNotePath(const QString &isoDate) const {
+    if (m_root.isEmpty())
+        return {};
+    return dailyPath(m_root, readDailyNotes(m_root), QDate::fromString(isoDate, Qt::ISODate));
+}
+
+QVariantList Vault::dailyNotesInMonth(int year, int month) const {
+    QVariantList days;
+    const QDate first(year, month, 1);
+    if (m_root.isEmpty() || !first.isValid())
+        return days;
+    const DailyNotes settings = readDailyNotes(m_root);
+    for (int day = 1; day <= first.daysInMonth(); ++day) {
+        if (fileExists(dailyPath(m_root, settings, QDate(year, month, day))))
+            days.append(day);
+    }
+    return days;
 }
 
 QVariant Vault::setting(const QString &key, const QVariant &fallback) const {

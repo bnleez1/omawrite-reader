@@ -50,6 +50,13 @@ upstream documentation, updated only where this fork changes behaviour.
   - **Templates** inserts Markdown from the vault's Templates folder. Use
     `{{title}}`, `{{date}}` and `{{time}}` to fill in those values at insertion.
 
+  - **Tasks and Calendar** are in the left sidebar. Tasks lists Markdown checkboxes
+    across the vault, including due dates marked with 📅. Calendar opens existing
+    daily notes and creates a daily note on request.
+
+  **Table Tools** in the footer inserts, formats and extends Markdown tables.
+  In edit mode, Tab and Shift+Tab move between cells.
+
   PDFs open in a read-only viewer in Write, with page navigation and zoom.
 
   A file inside an Obsidian vault opens that vault automatically. `omawrite FOLDER`

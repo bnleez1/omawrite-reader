@@ -123,6 +123,22 @@ Item {
                 context.arc(7, 7, 4.2, 0, Math.PI * 2);
                 context.moveTo(10.2, 10.2);
                 context.lineTo(13.8, 13.8);
+            } else if (control.iconName === "vault-tools") {
+                context.rect(2.5, 4.5, 11, 9);
+                context.moveTo(2.5, 7.5);
+                context.lineTo(13.5, 7.5);
+                context.moveTo(5.5, 2.5);
+                context.lineTo(5.5, 5.5);
+                context.moveTo(10.5, 2.5);
+                context.lineTo(10.5, 5.5);
+            } else if (control.iconName === "table") {
+                context.rect(2.5, 3.5, 11, 9);
+                context.moveTo(2.5, 6.5);
+                context.lineTo(13.5, 6.5);
+                context.moveTo(2.5, 9.5);
+                context.lineTo(13.5, 9.5);
+                context.moveTo(8, 3.5);
+                context.lineTo(8, 12.5);
             } else if (control.iconName === "recent") {
                 context.arc(8, 8, 5.5, 0, Math.PI * 2);
                 context.moveTo(8, 4.7);

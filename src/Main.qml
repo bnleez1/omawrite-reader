@@ -4,6 +4,7 @@ import QtQuick.Controls.Material
 import QtQuick.Layouts
 import QtQuick.Window
 import "EditorMutations.js" as EditorMutations
+import "MarkdownTables.js" as MarkdownTables
 
 ApplicationWindow {
     id: win
@@ -266,6 +267,8 @@ ApplicationWindow {
         pendingJump = null;
         if (!jump)
             return false;
+        if (jump.task !== undefined)
+            return toggleIndexedTask(jump.task);
         if (jump.heading !== undefined && vaultApi) {
             var headings = vaultApi.outline(backend.documentText());
             var wanted = jump.heading.trim().toLowerCase();
@@ -289,14 +292,38 @@ ApplicationWindow {
         }
         if (jump.position !== undefined) {
             setReadMode(false);
-            var start = Math.min(jump.position, editor.length);
-            editor.select(start, Math.min(editor.length, start + (jump.length || 0)));
-            var rect = editor.positionToRectangle(start);
-            editorFlick.scrollTo(editorFlick.clampContentY(editor.y + rect.y - editorFlick.height / 3));
-            editor.forceActiveFocus();
+            revealEditorRange(jump.position, jump.length || 0);
             return true;
         }
         return false;
+    }
+
+    function revealEditorRange(position, length) {
+        var start = Math.min(position, editor.length);
+        editor.select(start, Math.min(editor.length, start + length));
+        var rect = editor.positionToRectangle(start);
+        editorFlick.scrollTo(editorFlick.clampContentY(editor.y + rect.y - editorFlick.height / 3));
+        editor.forceActiveFocus();
+    }
+
+    function toggleIndexedTask(task) {
+        if (task.path !== currentPath)
+            return false;
+        setReadMode(false);
+        var text = backend.documentText();
+        var end = text.indexOf("\n", task.position);
+        if (end < 0)
+            end = text.length;
+        if ((task.position > 0 && text.charAt(task.position - 1) !== "\n")
+                || text.slice(task.position, end) !== task.line) {
+            backend.setStatus(qsTr("The task changed. Save the note to refresh Tasks."));
+            vaultApi.rescan();
+            return true;
+        }
+        var marker = task.position + task.marker;
+        editor.replaceText(marker, marker + 1, task.completed ? " " : "x");
+        revealEditorRange(marker, 0);
+        return true;
     }
 
     function jumpToHeading(index, heading) {
@@ -464,6 +491,22 @@ ApplicationWindow {
         setReadMode(false);
         editor.replaceText(editor.selectionStart, editor.selectionEnd, text);
         editor.forceActiveFocus();
+    }
+
+    function editTable(action) {
+        flushReaderEdits();
+        var change = MarkdownTables.edit(backend.documentText(), editor.cursorPosition, action);
+        if (!change) {
+            if (action !== "next" && action !== "previous")
+                backend.setStatus(qsTr("Place the cursor in a Markdown table or on a blank line."));
+            return false;
+        }
+        setReadMode(false);
+        if (change.text !== undefined)
+            editor.replaceText(change.start, change.end, change.text);
+        editor.cursorPosition = change.caret;
+        editor.forceActiveFocus();
+        return true;
     }
 
     function createNoteAndOpen(absolute, newTab) {
@@ -1729,10 +1772,9 @@ ApplicationWindow {
                         moveCursorVisibly(-1);
                         event.accepted = true;
                     } else if (!commandModifier
-                               && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)
-                               && indentListItems(event.key === Qt.Key_Backtab
-                                                  || (event.modifiers & Qt.ShiftModifier))) {
-                        event.accepted = true;
+                               && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
+                        var backwards = event.key === Qt.Key_Backtab || (event.modifiers & Qt.ShiftModifier);
+                        event.accepted = win.editTable(backwards ? "previous" : "next") || indentListItems(backwards);
                     } else if (!commandModifier
                                && (event.key === Qt.Key_PageDown || event.key === Qt.Key_PageUp)) {
                         movePage(event.key === Qt.Key_PageDown ? 1 : -1,
@@ -2016,6 +2058,33 @@ ApplicationWindow {
                 tooltipColor: win.panelColor
                 tooltipTextColor: win.textColor
                 onClicked: fontPicker.opened ? fontPicker.close() : fontPicker.open()
+            }
+
+            FooterIconButton {
+                id: tableButton
+                objectName: "tableToolsButton"
+                iconName: "table"
+                size: win.scaledSize(16)
+                iconColor: win.mutedColor
+                opacity: 0.75
+                tooltip: qsTr("Table Tools")
+                tooltipColor: win.panelColor
+                tooltipTextColor: win.textColor
+                activeFocusOnTab: true
+                Accessible.role: Accessible.Button
+                Accessible.name: tooltip
+                onClicked: tableMenu.popup(tableButton, 0, -tableMenu.implicitHeight - 6)
+                Keys.onReturnPressed: clicked()
+                Keys.onSpacePressed: clicked()
+
+                Menu {
+                    id: tableMenu
+                    objectName: "tableToolsMenu"
+                    MenuItem { text: qsTr("Insert Table"); onTriggered: win.editTable("insert") }
+                    MenuItem { text: qsTr("Format Table"); onTriggered: win.editTable("format") }
+                    MenuItem { text: qsTr("Add Table Row"); onTriggered: win.editTable("row") }
+                    MenuItem { text: qsTr("Add Table Column"); onTriggered: win.editTable("column") }
+                }
             }
 
             FooterIconButton {
@@ -2348,6 +2417,18 @@ ApplicationWindow {
                 onExpandedEdited: function(folders) { win.setExpandedFolders(folders); }
                 onTemplateRequested: function(absolute) {
                     win.insertMarkdown(win.vaultApi.templateText(absolute, win.currentPath));
+                }
+                onTaskRequested: function(task, toggle) {
+                    if (toggle)
+                        win.openPath(task.path, false, { task: task });
+                    else
+                        win.openPath(task.path, false, { position: task.position, length: task.line.length });
+                }
+                onDailyNoteRequested: function(path, create) {
+                    if (create)
+                        win.createNoteAndOpen(path, false);
+                    else
+                        win.openPath(path, false);
                 }
                 Component.onCompleted: reveal(win.currentPath)
             }

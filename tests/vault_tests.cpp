@@ -218,6 +218,128 @@ private slots:
         QTRY_VERIFY(backend.documentText().contains("[Template for Note](#template-for-note)"));
     }
 
+    void indexesTasksAndResolvesDailyNotePaths() {
+        QTemporaryDir dir;
+        QTemporaryDir outside;
+        QVERIFY(dir.isValid() && outside.isValid());
+        const QString note = dir.filePath("Planner.md");
+        const QString settings = dir.filePath(".obsidian/daily-notes.json");
+        const QString daily = dir.filePath("Daily/2028-02-29.md");
+        const QString source = QStringLiteral("---\n- [ ] Hidden property\n---\n- [ ] No date\n"
+                       "- [ ] First 📅 2028-02-29\n1. [x] Done\n~~~\n- [ ] Sample\n~~~\n");
+        write(note, source.toUtf8());
+        write(settings, R"({"folder":"Daily","format":"YYYY-MM-DD"})");
+        write(daily, "# Leap day");
+
+        Vault vault;
+        vault.setRoot(dir.path());
+        QTRY_VERIFY(!vault.indexing());
+        const auto tasks = vault.tasks(false);
+        QCOMPARE(tasks.size(), 2);
+        const auto first = tasks.first().toMap();
+        QCOMPARE(first.value("text").toString(), QString("First"));
+        QCOMPARE(first.value("due").toString(), QString("2028-02-29"));
+        QCOMPARE(first.value("path").toString(), note);
+        const int position = first.value("position").toInt();
+        QCOMPARE(source.at(position + first.value("marker").toInt()), QLatin1Char(' '));
+        QCOMPARE(vault.tasks(true).first().toMap().value("text").toString(), QString("Done"));
+        QCOMPARE(vault.dailyNotePath("2028-02-29"), daily);
+        QCOMPARE(vault.dailyNotesInMonth(2028, 2), QVariantList{29});
+        QVERIFY(vault.dailyNotePath("2027-02-29").isEmpty());
+
+#ifdef Q_OS_UNIX
+        QVERIFY(QFile::link(outside.path(), dir.filePath("Outside")));
+        write(settings, R"({"folder":"Outside"})");
+        QVERIFY(vault.dailyNotePath("2028-02-29").isEmpty());
+#endif
+    }
+
+    void editsTablesTasksAndDailyNotesFromTheWindow() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString note = dir.filePath("Planning.md");
+        write(dir.filePath(".obsidian/daily-notes.json"), R"({"folder":"Daily"})");
+        write(note, "# Planning\n\n- [ ] Check the plan\n\n| First | Second |\n"
+                    "| :--- | ---: |\n| A\\|B | C |\n\n~~~\n| Unsafe | Example |\n| --- | --- |\n~~~\n");
+
+        Vault vault;
+        Backend backend;
+        vault.setRoot(dir.path());
+        vault.setSetting("leftOpen", true);
+        QTRY_VERIFY(!vault.indexing());
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("vault", &vault);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(QFINDTESTDATA("../src/Main.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(QMetaObject::invokeMethod(window, "openPath", Q_ARG(QVariant, note),
+                                          Q_ARG(QVariant, false), Q_ARG(QVariant, QVariant())));
+        auto *editor = window->findChild<QQuickItem *>("sourceEditor");
+        QVERIFY(editor);
+        auto *tableButton = window->findChild<QObject *>("tableToolsButton");
+        auto *tableMenu = window->findChild<QObject *>("tableToolsMenu");
+        QVERIFY(tableButton && tableMenu && QMetaObject::invokeMethod(tableButton, "clicked"));
+        QTRY_VERIFY(tableMenu->property("opened").toBool());
+        QVERIFY(QMetaObject::invokeMethod(tableMenu, "close"));
+        QTRY_VERIFY(!tableMenu->property("opened").toBool());
+        editor->setProperty("cursorPosition", backend.documentText().indexOf("First"));
+        QVariant changed;
+        QVERIFY(QMetaObject::invokeMethod(window, "editTable", Q_RETURN_ARG(QVariant, changed),
+                                          Q_ARG(QVariant, QString("format"))));
+        QVERIFY(changed.toBool());
+        QVERIFY(backend.documentText().contains("| A\\|B"));
+        QVERIFY(backend.documentText().contains(":----"));
+        const int first = editor->property("cursorPosition").toInt();
+        QTest::keyClick(window, Qt::Key_Tab);
+        QVERIFY(editor->property("cursorPosition").toInt() > first);
+        QTest::keyClick(window, Qt::Key_Tab, Qt::ShiftModifier);
+        QCOMPARE(editor->property("cursorPosition").toInt(), first);
+        QVERIFY(QMetaObject::invokeMethod(window, "editTable", Q_RETURN_ARG(QVariant, changed),
+                                          Q_ARG(QVariant, QString("column"))));
+        QVERIFY(changed.toBool());
+        QVERIFY(backend.documentText().contains("| First | Second |     |"));
+        QVERIFY(QMetaObject::invokeMethod(window, "editTable", Q_RETURN_ARG(QVariant, changed),
+                                          Q_ARG(QVariant, QString("row"))));
+        QVERIFY(changed.toBool());
+        editor->setProperty("cursorPosition", backend.documentText().indexOf("Unsafe"));
+        QVERIFY(QMetaObject::invokeMethod(window, "editTable", Q_RETURN_ARG(QVariant, changed),
+                                          Q_ARG(QVariant, QString("format"))));
+        QVERIFY(!changed.toBool());
+
+        auto *tools = window->findChild<QObject *>("vaultToolsTab");
+        QVERIFY(tools && QMetaObject::invokeMethod(tools, "clicked"));
+        auto *tasks = window->findChild<QObject *>("vaultTaskList");
+        QTRY_VERIFY(tasks && tasks->property("count").toInt() == 1);
+        QTRY_VERIFY(tasks->property("currentItem").value<QQuickItem *>());
+        auto *taskRow = tasks->property("currentItem").value<QQuickItem *>();
+        auto *toggle = taskRow->findChild<QObject *>("toggleVaultTask");
+        QVERIFY(toggle && QMetaObject::invokeMethod(toggle, "clicked"));
+        QTRY_VERIFY(backend.documentText().contains("- [x] Check the plan"));
+        backend.save();
+        QTRY_COMPARE(tasks->property("count").toInt(), 0);
+
+        auto *tabs = window->findChild<QObject *>("vaultToolTabs");
+        QVERIFY(tabs && tabs->setProperty("currentIndex", 1));
+        auto *calendar = window->findChild<QQuickItem *>("dailyNoteCalendar");
+        QTRY_VERIFY(calendar && calendar->isVisible());
+        auto *create = window->findChild<QObject *>("openDailyNote");
+        QVERIFY(create && create->property("enabled").toBool());
+        QVERIFY(QMetaObject::invokeMethod(create, "clicked"));
+        const QString daily = dir.filePath("Daily/" + QDate::currentDate().toString(Qt::ISODate) + ".md");
+        QTRY_VERIFY(QFile::exists(daily));
+        QTRY_COMPARE(window->property("currentPath").toString(), daily);
+        QTRY_COMPARE(create->property("text").toString(), QString("Open Daily Note"));
+        const QString shots = qEnvironmentVariable("VAULT_TEST_SHOTS");
+        if (!shots.isEmpty()) {
+            QTest::qWait(200);
+            window->grabWindow().save(shots + "/calendar.png");
+        }
+    }
+
     void extractsLinksOutsideCode() {
         const QList<Vault::Link> links = Vault::extractLinks(
             "[[One]] ![[pic.png]] [[Two#Head|shown]] `[[Code]]`\n```\n[[Fenced]]\n```\n"

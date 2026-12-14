@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QDate>
 #include <QFileSystemWatcher>
 #include <QFutureWatcher>
 #include <QHash>
@@ -32,6 +33,15 @@ public:
         bool embed = false;
     };
 
+    struct Task {
+        QString line;
+        QString text;
+        QDate due;
+        int position;
+        int marker;
+        bool completed;
+    };
+
     struct Note {
         QString rel;      // path inside the vault, with its extension
         QString name;     // file name less .md
@@ -41,6 +51,7 @@ public:
         bool markdown = true;
         QString text;     // kept for vault search and backlink context
         QList<Link> links;
+        QList<Task> tasks;
     };
 
     struct Index {
@@ -99,6 +110,9 @@ public:
     Q_INVOKABLE void recordRecentFile(const QString &absolute);
     Q_INVOKABLE QVariantList templates() const;
     Q_INVOKABLE QString templateText(const QString &absolute, const QString &notePath) const;
+    Q_INVOKABLE QVariantList tasks(bool completed) const;
+    Q_INVOKABLE QString dailyNotePath(const QString &isoDate) const;
+    Q_INVOKABLE QVariantList dailyNotesInMonth(int year, int month) const;
     // The window's vault layout (tabs, panels, open folders), kept with the
     // app's other settings.
     Q_INVOKABLE QVariant setting(const QString &key, const QVariant &fallback = {}) const;

@@ -969,6 +969,12 @@ ApplicationWindow {
     }
 
     Shortcut {
+        sequence: "Ctrl+Shift+P"
+        enabled: !pdfViewer.visible
+        onActivated: { win.flushReaderEdits(); backend.exportPdfDialog() }
+    }
+
+    Shortcut {
         sequence: "Ctrl+Shift+C"
         enabled: !pdfViewer.visible
         onActivated: { win.flushReaderEdits(); backend.copyAsHtml() }
@@ -1016,6 +1022,11 @@ ApplicationWindow {
         function onSaveDialogRequested(suggestedUrl) {
             if (typeof filePicker !== "undefined" && filePicker)
                 filePicker.saveFile(suggestedUrl);
+        }
+
+        function onExportPdfDialogRequested(suggestedUrl) {
+            if (typeof filePicker !== "undefined" && filePicker)
+                filePicker.exportPdf(suggestedUrl);
         }
 
         function onSaveSucceeded() {
@@ -1082,6 +1093,11 @@ ApplicationWindow {
 
         function onSaveSelected(url) {
             backend.saveAs(url);
+        }
+
+        function onExportPdfSelected(url) {
+            if (backend.exportPdf(url) && win.vaultApi)
+                win.vaultApi.rescan();
         }
 
         function onFolderSelected(url) {

@@ -4704,6 +4704,31 @@ private slots:
         QTRY_VERIFY(keep->property("activeFocus").toBool());
     }
 
+    void exportPdfWritesRenderedDocumentAndSuggestsPdfPath() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString mdPath = dir.filePath(QStringLiteral("(MO) Modal verbs.md"));
+        writeFile(mdPath, "---\ntitle: Modal verbs\n---\n# Modal Verbs\n\nSome **bold** text.\n");
+
+        Backend backend;
+        QVERIFY(attachTextEdit(&backend));
+        backend.open(QUrl::fromLocalFile(mdPath));
+
+        QSignalSpy dialogSpy(&backend, &Backend::exportPdfDialogRequested);
+        backend.exportPdfDialog();
+        QCOMPARE(dialogSpy.count(), 1);
+        QCOMPARE(dialogSpy.takeFirst().at(0).toUrl(),
+                 QUrl::fromLocalFile(dir.filePath(QStringLiteral("(MO) Modal verbs.pdf"))));
+
+        // Exporting without a .pdf suffix appends .pdf and writes a valid PDF file.
+        const QString targetWithoutExt = dir.filePath(QStringLiteral("exported-note"));
+        QVERIFY(backend.exportPdf(QUrl::fromLocalFile(targetWithoutExt)));
+        const QString pdfPath = targetWithoutExt + QStringLiteral(".pdf");
+        const QByteArray bytes = readFile(pdfPath);
+        QVERIFY(bytes.startsWith("%PDF-"));
+        QCOMPARE(backend.status(), QStringLiteral("Exported exported-note.pdf."));
+    }
+
 private:
     // The character formats the highlighter gives a single line of text.
     static QList<QTextCharFormat> highlightedFormats(const QString &text, int caret = -1) {

@@ -97,6 +97,8 @@ public:
     // save would alter), so nothing should save on its behalf either.
     Q_INVOKABLE bool autoSaveSuspended() const { return m_autoSaveSuspended; }
     Q_INVOKABLE void printDocument();
+    Q_INVOKABLE void exportPdfDialog();
+    Q_INVOKABLE bool exportPdf(const QUrl &url);
     Q_INVOKABLE void copyAsHtml();
     // Read mode shows the document rendered, raw HTML included, and can be
     // edited there; its edits come back to the source as plain Markdown.
@@ -138,6 +140,7 @@ signals:
     void saveFailed();
     void openDialogRequested();
     void saveDialogRequested(const QUrl &suggestedUrl);
+    void exportPdfDialogRequested(const QUrl &suggestedUrl);
     void saveSucceeded();
     void fileOpened();
     void externalChangeDetected(bool deleted, bool locallyModified);
@@ -152,6 +155,7 @@ private:
     void setModified(bool modified);
     void saveTo(const QUrl &url);
     QUrl suggestedSaveUrl() const;
+    QUrl suggestedPdfUrl() const;
     QString currentDocumentText() const;
     void setWordCount(int words);
     void refreshWordCount();

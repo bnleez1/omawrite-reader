@@ -546,6 +546,55 @@ void Backend::printDocument() {
     }
 }
 
+void Backend::exportPdfDialog() {
+    if (!m_document) {
+        setStatus(tr("There is no document to export."));
+        return;
+    }
+
+    emit exportPdfDialogRequested(suggestedPdfUrl());
+}
+
+bool Backend::exportPdf(const QUrl &url) {
+    if (!m_document) {
+        setStatus(tr("There is no document to export."));
+        return false;
+    }
+
+    QString path = url.isLocalFile() ? url.toLocalFile() : url.toString();
+    if (path.isEmpty())
+        return false;
+    if (!path.endsWith(QLatin1String(".pdf"), Qt::CaseInsensitive))
+        path += QStringLiteral(".pdf");
+
+    const QFileInfo info(path);
+    if (!info.absoluteDir().exists()) {
+        setStatus(tr("Could not export PDF to %1.").arg(info.fileName()));
+        return false;
+    }
+
+    QPrinter printer(QPrinter::HighResolution);
+    printer.setOutputFormat(QPrinter::PdfFormat);
+    printer.setOutputFileName(path);
+
+    QTextDocument rendered;
+    const QScreen *screen = m_parentWindow ? m_parentWindow->screen()
+                                           : QGuiApplication::primaryScreen();
+    rendered.setDefaultFont(printFont(m_document->defaultFont(),
+                                      screen ? screen->logicalDotsPerInchY() : 0.0));
+    rendered.setHtml(renderReadingHtml(currentDocumentText(), QString()));
+    rendered.print(&printer);
+
+    const QFileInfo written(path);
+    if (!written.exists() || written.size() <= 0) {
+        setStatus(tr("Could not export PDF to %1.").arg(info.fileName()));
+        return false;
+    }
+
+    setStatus(tr("Exported %1.").arg(written.fileName()));
+    return true;
+}
+
 void Backend::newWindow() {
     const bool started = QProcess::startDetached(QCoreApplication::applicationFilePath(),
                                                  QStringList());
@@ -1538,6 +1587,17 @@ QUrl Backend::suggestedSaveUrl() const {
         : QDir(savedDirectory);
     return QUrl::fromLocalFile(
         directory.filePath(suggestedFileName(currentDocumentText())));
+}
+
+QUrl Backend::suggestedPdfUrl() const {
+    QString path = suggestedSaveUrl().toLocalFile();
+    if (path.endsWith(QLatin1String(".markdown"), Qt::CaseInsensitive))
+        path.chop(9);
+    else if (path.endsWith(QLatin1String(".md"), Qt::CaseInsensitive))
+        path.chop(3);
+    if (!path.endsWith(QLatin1String(".pdf"), Qt::CaseInsensitive))
+        path += QStringLiteral(".pdf");
+    return QUrl::fromLocalFile(path);
 }
 
 // toPlainText() turns non-breaking spaces into spaces and line separators

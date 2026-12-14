@@ -21,12 +21,14 @@ public:
 
     Q_INVOKABLE void openFile(const QString &folder = {});
     Q_INVOKABLE void saveFile(const QUrl &suggestedUrl);
+    Q_INVOKABLE void exportPdf(const QUrl &suggestedUrl);
     // A folder, for opening as a vault.
     Q_INVOKABLE void openFolder(const QString &folder = {});
 
 signals:
     void openSelected(const QUrl &url);
     void saveSelected(const QUrl &url);
+    void exportPdfSelected(const QUrl &url);
     void folderSelected(const QUrl &url);
     void cancelled(bool forSave);
     void failed(const QString &message, bool forSave);
@@ -35,7 +37,7 @@ private slots:
     void handleResponse(uint response, const QVariantMap &results);
 
 private:
-    enum class Action { None, Open, Save, Folder };
+    enum class Action { None, Open, Save, ExportPdf, Folder };
 
     void requestFile(const QString &method, const QString &title, QVariantMap options, Action action);
     bool connectToRequestPath(const QString &path);

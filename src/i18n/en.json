@@ -192,5 +192,12 @@
   "Tasks and Calendar": "Tasks and Calendar",
   "The task changed. Save the note to refresh Tasks.": "The task changed. Save the note to refresh Tasks.",
   "Today": "Today",
-  "Untitled Task": "Untitled Task"
+  "Untitled Task": "Untitled Task",
+  "Could not export PDF to %1.": "Could not export PDF to %1.",
+  "Export": "Export",
+  "Export PDF": "Export PDF",
+  "Export as PDF": "Export as PDF",
+  "Exported %1.": "Exported %1.",
+  "PDF files": "PDF files",
+  "There is no document to export.": "There is no document to export."
 }

@@ -94,9 +94,20 @@ PortalFileFilter markdownFilter() {
             {{0, QStringLiteral("*.md")}, {0, QStringLiteral("*.markdown")}}};
 }
 
+PortalFileFilter pdfFilter() {
+    return {PortalFilePicker::tr("PDF files"), {{0, QStringLiteral("*.pdf")}}};
+}
+
 PortalFileFilters documentFilters() {
     return {
         markdownFilter(),
+        {PortalFilePicker::tr("All files"), {{0, QStringLiteral("*")}}},
+    };
+}
+
+PortalFileFilters pdfExportFilters() {
+    return {
+        pdfFilter(),
         {PortalFilePicker::tr("All files"), {{0, QStringLiteral("*")}}},
     };
 }
@@ -155,6 +166,24 @@ void PortalFilePicker::saveFile(const QUrl &suggestedUrl) {
     options.insert(QStringLiteral("filters"), QVariant::fromValue(documentFilters()));
     options.insert(QStringLiteral("current_filter"), QVariant::fromValue(markdownFilter()));
     requestFile(QStringLiteral("SaveFile"), tr("Save File"), options, Action::Save);
+}
+
+void PortalFilePicker::exportPdf(const QUrl &suggestedUrl) {
+    const QString fallbackName = tr("Untitled") + QStringLiteral(".pdf");
+    const QFileInfo target(suggestedUrl.isLocalFile()
+                               ? suggestedUrl.toLocalFile()
+                               : QDir::home().filePath(fallbackName));
+    const QString fileName = target.fileName().isEmpty() ? fallbackName : target.fileName();
+
+    QVariantMap options;
+    options.insert(QStringLiteral("accept_label"), tr("Export"));
+    options.insert(QStringLiteral("modal"), true);
+    options.insert(QStringLiteral("current_folder"),
+                   portalPathBytes(existingFolderOrHome(target.absolutePath())));
+    options.insert(QStringLiteral("current_name"), fileName);
+    options.insert(QStringLiteral("filters"), QVariant::fromValue(pdfExportFilters()));
+    options.insert(QStringLiteral("current_filter"), QVariant::fromValue(pdfFilter()));
+    requestFile(QStringLiteral("SaveFile"), tr("Export PDF"), options, Action::ExportPdf);
 }
 
 bool PortalFilePicker::connectToRequestPath(const QString &path) {
@@ -273,6 +302,8 @@ void PortalFilePicker::handleResponse(uint response, const QVariantMap &results)
         emit openSelected(url);
     else if (action == Action::Save)
         emit saveSelected(url);
+    else if (action == Action::ExportPdf)
+        emit exportPdfSelected(url);
     else if (action == Action::Folder)
         emit folderSelected(url);
 }

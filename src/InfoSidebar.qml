@@ -8,6 +8,7 @@ Rectangle {
     id: side
 
     property var ui
+    property var vaultApi
     property string mode: "outline"
     property var outline: []
     property var backlinks: []
@@ -20,6 +21,8 @@ Rectangle {
     signal openRequested(string absolute, bool newTab)
     signal jumpRequested(string absolute, int position, int length)
     signal createRequested(string target)
+    signal taskRequested(var task, bool toggle)
+    signal dailyNoteRequested(string path, bool create)
 
     color: ui.panelColor
     clip: true
@@ -67,12 +70,29 @@ Rectangle {
                 tooltipTextColor: ui.textColor
                 onClicked: side.mode = "properties"
             }
+            FooterIconButton {
+                objectName: "vaultToolsTab"
+                visible: side.hasVault
+                iconName: "vault-tools"
+                size: ui.scaledSize(15)
+                iconColor: side.mode === "tools" ? ui.textColor : ui.mutedColor
+                tooltip: qsTr("Tasks and Calendar")
+                tooltipColor: ui.pageColor
+                tooltipTextColor: ui.textColor
+                activeFocusOnTab: true
+                Accessible.role: Accessible.Button
+                Accessible.name: tooltip
+                onClicked: side.mode = "tools"
+                Keys.onReturnPressed: clicked()
+                Keys.onSpacePressed: clicked()
+            }
         }
 
         RowLayout {
             Layout.fillWidth: true
             Layout.leftMargin: ui.scaledSize(14)
             Layout.rightMargin: ui.scaledSize(10)
+            visible: side.mode !== "tools"
             Label {
                 Layout.fillWidth: true
                 text: side.mode === "outline" ? qsTr("Outline")
@@ -333,6 +353,21 @@ Rectangle {
                         }
                     }
                 }
+            }
+        }
+
+        Loader {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.leftMargin: ui.scaledSize(10)
+            Layout.rightMargin: ui.scaledSize(10)
+            visible: active
+            active: side.hasVault && side.mode === "tools"
+            sourceComponent: VaultTools {
+                ui: side.ui
+                vaultApi: side.vaultApi
+                onTaskRequested: function(task, toggle) { side.taskRequested(task, toggle); }
+                onDailyNoteRequested: function(path, create) { side.dailyNoteRequested(path, create); }
             }
         }
     }

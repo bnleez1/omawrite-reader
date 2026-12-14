@@ -2627,18 +2627,6 @@ ApplicationWindow {
                 onTemplateRequested: function(absolute) {
                     win.insertMarkdown(win.vaultApi.templateText(absolute, win.currentPath));
                 }
-                onTaskRequested: function(task, toggle) {
-                    if (toggle)
-                        win.openPath(task.path, false, { task: task });
-                    else
-                        win.openPath(task.path, false, { position: task.position, length: task.line.length });
-                }
-                onDailyNoteRequested: function(path, create) {
-                    if (create)
-                        win.createNoteAndOpen(path, false);
-                    else
-                        win.openPath(path, false);
-                }
                 Component.onCompleted: reveal(win.currentPath)
             }
         }
@@ -2652,6 +2640,7 @@ ApplicationWindow {
             width: win.rightPanelWidth
             sourceComponent: InfoSidebar {
                 ui: win
+                vaultApi: win.vaultApi
                 hasVault: win.hasVault
                 outline: win.docOutline
                 backlinks: win.docBacklinks
@@ -2671,6 +2660,18 @@ ApplicationWindow {
                 }
                 onCreateRequested: function(target) {
                     win.createNoteAndOpen(win.vaultApi.newNotePath(target, win.currentPath), false);
+                }
+                onTaskRequested: function(task, toggle) {
+                    if (toggle)
+                        win.openPath(task.path, false, { task: task });
+                    else
+                        win.openPath(task.path, false, { position: task.position, length: task.line.length });
+                }
+                onDailyNoteRequested: function(path, create) {
+                    if (create)
+                        win.createNoteAndOpen(path, false);
+                    else
+                        win.openPath(path, false);
                 }
             }
         }

@@ -267,6 +267,7 @@ private slots:
         Backend backend;
         vault.setRoot(dir.path());
         vault.setSetting("leftOpen", true);
+        vault.setSetting("rightOpen", true);
         QTRY_VERIFY(!vault.indexing());
         QQmlEngine engine;
         engine.rootContext()->setContextProperty("backend", &backend);

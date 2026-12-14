@@ -29,8 +29,6 @@ Rectangle {
     signal openVaultRequested()
     signal expandedEdited(var folders)
     signal templateRequested(string absolute)
-    signal taskRequested(var task, bool toggle)
-    signal dailyNoteRequested(string path, bool create)
 
     color: ui.panelColor
     clip: true
@@ -124,9 +122,9 @@ Rectangle {
             Layout.fillWidth: true
             Layout.leftMargin: ui.scaledSize(14)
             Layout.rightMargin: ui.scaledSize(14)
-            // Keep all nine toolbar buttons reachable at the narrowest width.
+            // Keep all eight toolbar buttons reachable at the narrowest width.
             spacing: Math.max(1, Math.min(ui.scaledSize(10),
-                Math.floor((width - 9 * ui.scaledSize(15)) / 9)))
+                Math.floor((width - 8 * ui.scaledSize(15)) / 8)))
             visible: side.hasVault
 
             FooterIconButton {
@@ -183,21 +181,6 @@ Rectangle {
                 tooltipColor: ui.pageColor
                 tooltipTextColor: ui.textColor
                 onClicked: side.mode = "templates"
-            }
-            FooterIconButton {
-                objectName: "vaultToolsTab"
-                iconName: "vault-tools"
-                size: ui.scaledSize(15)
-                iconColor: side.mode === "tools" ? ui.textColor : ui.mutedColor
-                tooltip: qsTr("Tasks and Calendar")
-                tooltipColor: ui.pageColor
-                tooltipTextColor: ui.textColor
-                activeFocusOnTab: true
-                Accessible.role: Accessible.Button
-                Accessible.name: tooltip
-                onClicked: side.mode = "tools"
-                Keys.onReturnPressed: clicked()
-                Keys.onSpacePressed: clicked()
             }
             Item { Layout.fillWidth: true; height: 1 }
             FooterIconButton {
@@ -441,21 +424,6 @@ Rectangle {
                         onClicked: side.vaultApi.setBookmarked(bookmarkRow.modelData.absolute, false)
                     }
                 }
-            }
-        }
-
-        Loader {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            Layout.leftMargin: ui.scaledSize(10)
-            Layout.rightMargin: ui.scaledSize(10)
-            visible: active
-            active: side.hasVault && side.mode === "tools"
-            sourceComponent: VaultTools {
-                ui: side.ui
-                vaultApi: side.vaultApi
-                onTaskRequested: function(task, toggle) { side.taskRequested(task, toggle); }
-                onDailyNoteRequested: function(path, create) { side.dailyNoteRequested(path, create); }
             }
         }
 

@@ -199,5 +199,9 @@
   "Export as PDF": "Export as PDF",
   "Exported %1.": "Exported %1.",
   "PDF files": "PDF files",
-  "There is no document to export.": "There is no document to export."
+  "There is no document to export.": "There is no document to export.",
+  "Embedded video requires Qt WebEngine.": "Embedded video requires Qt WebEngine.",
+  "Hide Video": "Hide Video",
+  "Open in Browser": "Open in Browser",
+  "Show Video": "Show Video"
 }

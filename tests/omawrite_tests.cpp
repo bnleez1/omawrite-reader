@@ -27,6 +27,7 @@
 #include "markdownhighlighter.h"
 #include "portalfilepicker.h"
 #include "translator.h"
+#include "videoembed.h"
 
 #include <QDBusConnection>
 #include <QDBusMessage>
@@ -4727,6 +4728,54 @@ private slots:
         const QByteArray bytes = readFile(pdfPath);
         QVERIFY(bytes.startsWith("%PDF-"));
         QCOMPARE(backend.status(), QStringLiteral("Exported exported-note.pdf."));
+    }
+
+    void extractsAndRendersVideoEmbeds() {
+        const QString md = QStringLiteral(
+            "---\n"
+            "title: Video Note\n"
+            "---\n"
+            "# Lesson\n\n"
+            "![MEAL Plan](https://www.youtube.com/watch?v=svaqvWbndgE&t=1m30s)\n\n"
+            "https://odysee.com/@channel:a/demo-video:b\n\n"
+            "https://vimeo.com/123456789\n\n"
+            "<iframe title=\"Slides\" src=\"https://www.loom.com/share/abc123def\"></iframe>\n\n"
+            "<!-- <iframe src=\"https://www.youtube.com/embed/ignored1234\"></iframe> -->\n\n"
+            "```\n"
+            "https://youtu.be/codeblock11\n"
+            "```\n");
+
+        const QVariantList embeds = VideoEmbed::extractFromMarkdown(md);
+        QCOMPARE(embeds.size(), 4);
+
+        const QVariantMap yt = embeds.at(0).toMap();
+        QCOMPARE(yt.value(QStringLiteral("provider")).toString(), QStringLiteral("YouTube"));
+        QCOMPARE(yt.value(QStringLiteral("title")).toString(), QStringLiteral("MEAL Plan"));
+        QCOMPARE(yt.value(QStringLiteral("embedUrl")).toString(),
+                 QStringLiteral("https://www.youtube.com/embed/svaqvWbndgE?start=90"));
+
+        const QVariantMap odysee = embeds.at(1).toMap();
+        QCOMPARE(odysee.value(QStringLiteral("provider")).toString(), QStringLiteral("Odysee"));
+        QCOMPARE(odysee.value(QStringLiteral("embedUrl")).toString(),
+                 QStringLiteral("https://odysee.com/$/embed/@channel:a/demo-video:b"));
+
+        const QVariantMap vimeo = embeds.at(2).toMap();
+        QCOMPARE(vimeo.value(QStringLiteral("provider")).toString(), QStringLiteral("Vimeo"));
+        QCOMPARE(vimeo.value(QStringLiteral("embedUrl")).toString(),
+                 QStringLiteral("https://player.vimeo.com/video/123456789"));
+
+        const QVariantMap loom = embeds.at(3).toMap();
+        QCOMPARE(loom.value(QStringLiteral("provider")).toString(), QStringLiteral("Loom"));
+        QCOMPARE(loom.value(QStringLiteral("title")).toString(), QStringLiteral("Slides"));
+        QCOMPARE(loom.value(QStringLiteral("embedUrl")).toString(),
+                 QStringLiteral("https://www.loom.com/embed/abc123def"));
+
+        const QString html = Backend::renderReadingHtml(md, QStringLiteral("#428bca"));
+        QVERIFY(html.contains(QStringLiteral("href=\"videoembed:0\"")));
+        QVERIFY(html.contains(QStringLiteral("MEAL Plan (YouTube)")));
+        QVERIFY(html.contains(QStringLiteral("href=\"videoembed:3\"")));
+        QVERIFY(!html.contains(QStringLiteral("loom.com/share/abc123def")));
+        QVERIFY(!html.contains(QStringLiteral("href=\"videoembed:4\"")));
     }
 
 private:

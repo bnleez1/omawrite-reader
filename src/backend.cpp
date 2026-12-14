@@ -1,5 +1,6 @@
 #include "backend.h"
 #include "vault.h"
+#include "videoembed.h"
 
 #include <QClipboard>
 #include <QtConcurrent/QtConcurrentRun>
@@ -652,10 +653,17 @@ QString Backend::renderReadingHtml(const QString &markdown, const QString &linkC
     }
     linked += body.mid(last);
 
+    const QVariantList embeds = VideoEmbed::extractFromMarkdown(markdown);
+    linked = VideoEmbed::replaceInReadingHtml(linked, embeds);
+
     QString style;
     if (QColor::isValidColorName(linkColor))
         style = QStringLiteral("<style>a { color: %1; }</style>").arg(linkColor);
     return QStringLiteral("<html><head>%1</head><body>%2</body></html>").arg(style, linked);
+}
+
+QVariantList Backend::videoEmbeds() const {
+    return VideoEmbed::extractFromMarkdown(currentDocumentText());
 }
 
 QString Backend::readingMarkdown(const QTextDocument &reading) {

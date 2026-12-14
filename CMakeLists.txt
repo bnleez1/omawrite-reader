@@ -13,6 +13,7 @@ endif()
 # app runs a QApplication rather than a QGuiApplication.
 find_package(Qt6 REQUIRED COMPONENTS
   Core Gui Concurrent Widgets PrintSupport Qml Quick QuickControls2 PdfQuick DBus Test GuiPrivate)
+find_package(Qt6 QUIET COMPONENTS WebEngineQuick)
 
 # Everything but main.cpp, shared by the app and the tests, so each source
 # compiles once and a new file in src/ needs no line here.
@@ -31,6 +32,10 @@ target_compile_options(omawrite_core PUBLIC -Wall -Wextra)
 
 add_executable(omawrite src/main.cpp src/resources.qrc)
 target_link_libraries(omawrite PRIVATE omawrite_core)
+if(Qt6WebEngineQuick_FOUND)
+  target_link_libraries(omawrite PRIVATE Qt6::WebEngineQuick)
+  target_compile_definitions(omawrite PRIVATE OMAWRITE_HAS_WEBENGINE=1)
+endif()
 
 # The tests read the QML they drive straight from src/.
 enable_testing()

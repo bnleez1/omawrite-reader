@@ -102,6 +102,7 @@ ApplicationWindow {
     property var docProperties: []
     property var docOutgoing: []
     property var docBacklinks: []
+    property var docVideoEmbeds: []
     readonly property int backlinkCount: hasVault && vaultApi.revision >= 0
         ? vaultApi.backlinkCount(currentPath) : 0
 
@@ -127,6 +128,7 @@ ApplicationWindow {
 
     function renderReader() {
         readerLoading = true;
+        docVideoEmbeds = backend.videoEmbeds();
         reader.text = backend.readingHtml(String(backend.themeAccent));
         readerLoading = false;
     }
@@ -437,6 +439,14 @@ ApplicationWindow {
     // Where a link leads: [[a note]] in the vault, a relative link to a
     // note beside this one, or anything else in its own app.
     function followLink(url, newTab) {
+        if (url.indexOf("videoembed:") === 0) {
+            var idx = parseInt(url.slice(11), 10);
+            if (!isNaN(idx) && typeof videoEmbeds !== "undefined" && videoEmbeds) {
+                var offset = videoEmbeds.focusEmbed(idx);
+                readerFlick.contentY = Math.max(0, videoEmbeds.y + offset - scaledSize(12));
+            }
+            return;
+        }
         if (url.indexOf("file://") === 0 && /\.pdf$/i.test(localPath(url))) {
             requestOpen(url);
             return;
@@ -2023,11 +2033,36 @@ ApplicationWindow {
                     contentY = Math.max(0, top - margin);
             }
 
+            readonly property int readerTopY: Math.max(0, Math.max(42, Math.round(win.height * 0.05)) - win.footerHeight)
+
+            VideoEmbeds {
+                id: videoEmbeds
+                x: Math.round((readerFlick.width - width) / 2)
+                y: readerFlick.readerTopY
+                width: win.editorWidth
+                embeds: win.docVideoEmbeds
+                active: win.readMode && !pdfViewer.visible
+                webEngineReady: typeof webEngineAvailable !== "undefined" && webEngineAvailable
+                panelColor: win.panelColor
+                textColor: win.textColor
+                mutedColor: win.mutedColor
+                accentColor: backend.themeAccent
+                borderColor: Qt.rgba(win.textColor.r, win.textColor.g, win.textColor.b, 0.14)
+                textScale: win.textScale
+                onOpenExternal: function(url) { Qt.openUrlExternally(url); }
+                onFullscreenChanged: function(fs) {
+                    if (fs)
+                        win.showFullScreen();
+                    else if (win.visibility === Window.FullScreen)
+                        win.showNormal();
+                }
+            }
+
             TextEdit {
                 id: reader
                 objectName: "readerView"
                 x: Math.round((readerFlick.width - width) / 2)
-                y: Math.max(0, Math.max(42, Math.round(win.height * 0.05)) - win.footerHeight)
+                y: readerFlick.readerTopY + (videoEmbeds.visible ? videoEmbeds.height + win.scaledSize(24) : 0)
                 width: win.editorWidth
                 height: Math.max(readerFlick.height - y - 96, implicitHeight + 20)
                 textFormat: TextEdit.RichText

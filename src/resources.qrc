@@ -12,6 +12,8 @@
         <file alias="VaultSidebar.qml">VaultSidebar.qml</file>
         <file alias="VaultTools.qml">VaultTools.qml</file>
         <file alias="PdfViewer.qml">PdfViewer.qml</file>
+        <file alias="VideoEmbeds.qml">VideoEmbeds.qml</file>
+        <file alias="VideoWebFrame.qml">VideoWebFrame.qml</file>
         <file alias="InfoSidebar.qml">InfoSidebar.qml</file>
         <file alias="TabStrip.qml">TabStrip.qml</file>
         <file alias="QuickSwitcher.qml">QuickSwitcher.qml</file>

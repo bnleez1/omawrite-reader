@@ -20,11 +20,18 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QSettings>
+#ifdef OMAWRITE_HAS_WEBENGINE
+#include <QtWebEngineQuick>
+#endif
 
 int main(int argc, char *argv[]) {
     // Answered before the application exists, so it needs no display.
     if (const std::optional<int> exitCode = Cli::handleArguments(argc, argv))
         return *exitCode;
+
+#ifdef OMAWRITE_HAS_WEBENGINE
+    QtWebEngineQuick::initialize();
+#endif
 
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("omawrite"));
@@ -97,6 +104,11 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
     engine.rootContext()->setContextProperty(QStringLiteral("filePicker"), &filePicker);
     engine.rootContext()->setContextProperty(QStringLiteral("vault"), &vault);
+#ifdef OMAWRITE_HAS_WEBENGINE
+    engine.rootContext()->setContextProperty(QStringLiteral("webEngineAvailable"), true);
+#else
+    engine.rootContext()->setContextProperty(QStringLiteral("webEngineAvailable"), false);
+#endif
 
     // A folder argument opens as a vault; a file opens inside the Obsidian
     // vault that holds it, and otherwise the last vault comes back.

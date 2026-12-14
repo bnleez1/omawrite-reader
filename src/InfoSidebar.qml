@@ -27,14 +27,6 @@ Rectangle {
     readonly property int smallText: ui.scaledSize(11)
     readonly property int bodyText: ui.scaledSize(13)
 
-    Rectangle {
-        anchors.left: parent.left
-        width: 1
-        height: parent.height
-        color: ui.mutedColor
-        opacity: 0.2
-    }
-
     ColumnLayout {
         anchors.fill: parent
         anchors.topMargin: ui.scaledSize(10)

@@ -9,6 +9,7 @@
 #include <QQuickStyle>
 #include <QQuickTextDocument>
 #include <QQuickWindow>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QStandardPaths>
@@ -505,6 +506,94 @@ private slots:
         QVERIFY2(back.contains("[[Beta]]"), qPrintable(back));
         QVERIFY2(back.contains("[[Gamma|the third]]"), qPrintable(back));
         QVERIFY2(!back.contains("wikilink:"), qPrintable(back));
+    }
+
+    void windowResizesAndRemembersBothSidebars() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        QSettings settings;
+        const QStringList keys{"vaultLayout/leftOpen", "vaultLayout/rightOpen",
+                               "vaultLayout/leftPanelWidth", "vaultLayout/rightPanelWidth"};
+        QVariantList previous;
+        for (const QString &key : keys) {
+            previous.append(settings.value(key));
+            settings.remove(key);
+        }
+        const auto restore = qScopeGuard([&] {
+            for (qsizetype i = 0; i < keys.size(); ++i) {
+                if (previous.at(i).isValid())
+                    settings.setValue(keys.at(i), previous.at(i));
+                else
+                    settings.remove(keys.at(i));
+            }
+        });
+        const auto restoreDirection = qScopeGuard([direction = QGuiApplication::layoutDirection()] {
+            QGuiApplication::setLayoutDirection(direction);
+        });
+        QGuiApplication::setLayoutDirection(Qt::LeftToRight);
+
+        Vault vault;
+        Backend backend;
+        vault.setRoot(dir.path());
+        vault.setSetting("rightOpen", true);
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("vault", &vault);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(QFINDTESTDATA("../src/Main.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        auto *left = window->findChild<QQuickItem *>("leftSidebarDivider");
+        auto *right = window->findChild<QQuickItem *>("rightSidebarDivider");
+        QVERIFY(left && right && left->isVisible() && right->isVisible());
+
+        const auto center = [](const QQuickItem *divider) {
+            return divider->mapToScene(QPointF(divider->width() / 2, divider->height() / 2)).toPoint();
+        };
+        const auto drag = [&](QQuickItem *divider, int dx) {
+            const QPoint from = center(divider);
+            const QPoint to = from + QPoint(dx, 0);
+            QTest::mousePress(window, Qt::LeftButton, {}, from);
+            QTest::mouseMove(window, from + QPoint(dx / 2, 0));
+            QTest::mouseMove(window, to);
+            QTest::mouseRelease(window, Qt::LeftButton, {}, to);
+        };
+        const auto leftWidth = [&] { return window->property("leftPanelWidth").toInt(); };
+        const auto rightWidth = [&] { return window->property("rightPanelWidth").toInt(); };
+
+        QCOMPARE(leftWidth(), 270);
+        QCOMPARE(rightWidth(), 260);
+        drag(left, 80);
+        QCOMPARE(leftWidth(), 350);
+        QCOMPARE(rightWidth(), 260);
+        drag(right, -60);
+        QCOMPARE(rightWidth(), 320);
+        QCOMPARE(leftWidth(), 350);
+
+        window->resize(960, 700);
+        QTRY_COMPARE(window->property("pageWidth").toInt(), 480);
+        QVERIFY(left->isVisible() && right->isVisible());
+        window->resize(1280, 820);
+        QTRY_COMPARE(leftWidth(), 350);
+        QCOMPARE(rightWidth(), 320);
+
+        QGuiApplication::setLayoutDirection(Qt::RightToLeft);
+        QTRY_VERIFY(center(left).x() > center(right).x());
+        drag(left, -30);
+        QCOMPARE(leftWidth(), 380);
+        QCOMPARE(rightWidth(), 320);
+        QTest::mouseDClick(window, Qt::LeftButton, {}, center(right));
+        QCOMPARE(rightWidth(), 260);
+        QCOMPARE(leftWidth(), 380);
+
+        object.reset(component.create());
+        window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        QCOMPARE(leftWidth(), 380);
+        QCOMPARE(rightWidth(), 260);
     }
 
     void windowBrowsesTheVault() {

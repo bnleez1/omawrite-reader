@@ -114,14 +114,6 @@ Rectangle {
         }
     }
 
-    Rectangle {
-        anchors.right: parent.right
-        width: 1
-        height: parent.height
-        color: ui.mutedColor
-        opacity: 0.2
-    }
-
     ColumnLayout {
         anchors.fill: parent
         anchors.topMargin: ui.scaledSize(10)
@@ -132,7 +124,9 @@ Rectangle {
             Layout.fillWidth: true
             Layout.leftMargin: ui.scaledSize(14)
             Layout.rightMargin: ui.scaledSize(14)
-            spacing: ui.scaledSize(10)
+            // Keep all nine toolbar buttons reachable at the narrowest width.
+            spacing: Math.max(1, Math.min(ui.scaledSize(10),
+                Math.floor((width - 9 * ui.scaledSize(15)) / 9)))
             visible: side.hasVault
 
             FooterIconButton {

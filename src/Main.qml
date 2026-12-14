@@ -65,10 +65,29 @@ ApplicationWindow {
                                        || vaultApi.setting("leftOpen", true) === "true" : false
     property bool rightOpen: vaultApi ? vaultApi.setting("rightOpen", false) === true
                                         || vaultApi.setting("rightOpen", false) === "true" : false
-    readonly property int leftPanelWidth: vaultApi && leftOpen
-        && width - scaledSize(270) >= scaledSize(480) ? scaledSize(270) : 0
-    readonly property int rightPanelWidth: vaultApi && rightOpen
-        && width - leftPanelWidth - scaledSize(260) >= scaledSize(520) ? scaledSize(260) : 0
+    readonly property int defaultLeftPanelWidth: 270
+    readonly property int defaultRightPanelWidth: 260
+    property real preferredLeftPanelWidth: vaultApi
+        ? Number(vaultApi.setting("leftPanelWidth", defaultLeftPanelWidth)) || defaultLeftPanelWidth
+        : defaultLeftPanelWidth
+    property real preferredRightPanelWidth: vaultApi
+        ? Number(vaultApi.setting("rightPanelWidth", defaultRightPanelWidth)) || defaultRightPanelWidth
+        : defaultRightPanelWidth
+    readonly property int minimumLeftPanelWidth: scaledSize(218)
+    readonly property int minimumRightPanelWidth: scaledSize(210)
+    readonly property int sidebarSpace: Math.max(0, width - scaledSize(480))
+    readonly property bool showLeftPanel: vaultApi !== null && leftOpen
+        && sidebarSpace >= minimumLeftPanelWidth
+    readonly property bool showRightPanel: vaultApi !== null && rightOpen
+        && sidebarSpace >= minimumRightPanelWidth + (showLeftPanel ? minimumLeftPanelWidth : 0)
+    readonly property int leftPanelWidth: showLeftPanel
+        ? Math.max(minimumLeftPanelWidth, Math.min(scaledSize(preferredLeftPanelWidth),
+            sidebarSpace - (showRightPanel ? minimumRightPanelWidth : 0)))
+        : 0
+    readonly property int rightPanelWidth: showRightPanel
+        ? Math.max(minimumRightPanelWidth, Math.min(scaledSize(preferredRightPanelWidth),
+            sidebarSpace - leftPanelWidth))
+        : 0
     readonly property int tabBarHeight: vaultApi ? scaledSize(34) : 0
     readonly property int pageWidth: width - leftPanelWidth - rightPanelWidth
     property var tabs: [{ path: "" }]
@@ -1174,6 +1193,71 @@ ApplicationWindow {
         activeButtonLabelColor: backend.themeAccentForeground
         containerWidth: win.width
         containerHeight: win.height
+    }
+
+    component SidebarDivider: MouseArea {
+        id: divider
+        required property var ui
+        property bool rightSide: false
+        readonly property bool atRight: rightSide !== LayoutMirroring.enabled
+        readonly property int panelWidth: rightSide ? ui.rightPanelWidth : ui.leftPanelWidth
+        readonly property int otherWidth: rightSide ? ui.leftPanelWidth : ui.rightPanelWidth
+        readonly property int minimumWidth: rightSide ? ui.minimumRightPanelWidth : ui.minimumLeftPanelWidth
+        readonly property real preferredWidth: rightSide ? ui.preferredRightPanelWidth : ui.preferredLeftPanelWidth
+        property real startX: 0
+        property int startWidth: 0
+        property real startPreference: 0
+
+        visible: panelWidth > 0
+        width: ui.scaledSize(9)
+        x: (atRight ? parent.width - panelWidth : panelWidth) - Math.floor(width / 2)
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        z: 1
+        hoverEnabled: true
+        preventStealing: true
+        cursorShape: Qt.SplitHCursor
+
+        function setPreferredWidth(value) {
+            if (rightSide)
+                ui.preferredRightPanelWidth = value;
+            else
+                ui.preferredLeftPanelWidth = value;
+        }
+
+        function saveWidth() {
+            ui.vaultApi.setSetting(rightSide ? "rightPanelWidth" : "leftPanelWidth", preferredWidth);
+        }
+
+        onPressed: function(mouse) {
+            startX = mapToItem(null, mouse.x, 0).x;
+            startWidth = panelWidth;
+            startPreference = preferredWidth;
+        }
+        onPositionChanged: function(mouse) {
+            if (!pressed)
+                return;
+            // Use window coordinates because the divider moves with the cursor.
+            const moved = mapToItem(null, mouse.x, 0).x - startX;
+            const proposed = Math.round(startWidth + (atRight ? -moved : moved));
+            const bounded = Math.max(minimumWidth, Math.min(ui.sidebarSpace - otherWidth, proposed));
+            if (bounded !== panelWidth)
+                setPreferredWidth(bounded / ui.textScale);
+        }
+        onReleased: if (preferredWidth !== startPreference) saveWidth()
+        onCanceled: setPreferredWidth(startPreference)
+        onDoubleClicked: {
+            setPreferredWidth(rightSide ? ui.defaultRightPanelWidth : ui.defaultLeftPanelWidth);
+            saveWidth();
+        }
+
+        Rectangle {
+            x: Math.floor(divider.width / 2)
+            width: 1
+            height: divider.height
+            color: divider.containsMouse || divider.pressed
+                ? backend.themeAccent : Qt.alpha(divider.ui.mutedColor, 0.2)
+        }
     }
 
     // Right-to-left languages mirror the window; the Translator sets the
@@ -2464,6 +2548,17 @@ ApplicationWindow {
                     win.createNoteAndOpen(win.vaultApi.newNotePath(target, win.currentPath), false);
                 }
             }
+        }
+
+        SidebarDivider {
+            objectName: "leftSidebarDivider"
+            ui: win
+        }
+
+        SidebarDivider {
+            objectName: "rightSidebarDivider"
+            ui: win
+            rightSide: true
         }
     }
 

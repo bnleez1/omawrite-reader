@@ -312,8 +312,8 @@ private slots:
                                           Q_ARG(QVariant, QString("format"))));
         QVERIFY(!changed.toBool());
 
-        auto *tools = window->findChild<QObject *>("vaultToolsTab");
-        QVERIFY(tools && QMetaObject::invokeMethod(tools, "clicked"));
+        auto *tasksTab = window->findChild<QObject *>("tasksTab");
+        QVERIFY(tasksTab && QMetaObject::invokeMethod(tasksTab, "clicked"));
         auto *tasks = window->findChild<QObject *>("vaultTaskList");
         QTRY_VERIFY(tasks && tasks->property("count").toInt() == 1);
         QTRY_VERIFY(tasks->property("currentItem").value<QQuickItem *>());
@@ -324,8 +324,8 @@ private slots:
         backend.save();
         QTRY_COMPARE(tasks->property("count").toInt(), 0);
 
-        auto *tabs = window->findChild<QObject *>("vaultToolTabs");
-        QVERIFY(tabs && tabs->setProperty("currentIndex", 1));
+        auto *calendarTab = window->findChild<QObject *>("calendarTab");
+        QVERIFY(calendarTab && QMetaObject::invokeMethod(calendarTab, "clicked"));
         auto *calendar = window->findChild<QQuickItem *>("dailyNoteCalendar");
         QTRY_VERIFY(calendar && calendar->isVisible());
         auto *create = window->findChild<QObject *>("openDailyNote");
@@ -335,6 +335,17 @@ private slots:
         QTRY_VERIFY(QFile::exists(daily));
         QTRY_COMPARE(window->property("currentPath").toString(), daily);
         QTRY_COMPARE(create->property("text").toString(), QString("Open Daily Note"));
+
+        // Right-sidebar tabs can be reordered and their order is persisted.
+        auto *rightTabs = window->findChild<QQuickItem *>("rightSidebarTabs");
+        QVERIFY(rightTabs);
+        auto *infoSide = rightTabs->parentItem()->parentItem();
+        QVERIFY(infoSide && QMetaObject::invokeMethod(infoSide, "moveTab",
+                                                      Q_ARG(QVariant, QString("tasks")),
+                                                      Q_ARG(QVariant, 0)));
+        const QString savedOrder = vault.setting("rightTabOrder").toString();
+        QVERIFY2(savedOrder.startsWith("[\"tasks\","), qPrintable(savedOrder));
+
         const QString shots = qEnvironmentVariable("VAULT_TEST_SHOTS");
         if (!shots.isEmpty()) {
             QTest::qWait(200);

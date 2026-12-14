@@ -12,6 +12,8 @@ Item {
     property color tooltipTextColor: "#d0d0d0"
     // The icons are drawn on a 16-pixel grid and scaled to this size.
     property real size: 16
+    property bool interactive: true
+    property bool hovered: false
 
     signal clicked()
 
@@ -21,7 +23,7 @@ Item {
     // Its own tooltip, since Material's is always the same dark grey.
     ToolTip {
         id: tip
-        visible: hitArea.containsMouse && control.tooltip.length > 0
+        visible: (hitArea.containsMouse || control.hovered) && control.tooltip.length > 0
         text: control.tooltip
         background: Rectangle {
             radius: 4
@@ -223,6 +225,16 @@ Item {
                 context.closePath();
                 context.moveTo(6, 5.2);
                 context.arc(5.4, 5.4, 0.8, 0, Math.PI * 2);
+            } else if (control.iconName === "tasks") {
+                // A checkbox with a check mark.
+                context.moveTo(2.5, 3.5);
+                context.lineTo(13.5, 3.5);
+                context.lineTo(13.5, 13.5);
+                context.lineTo(2.5, 13.5);
+                context.closePath();
+                context.moveTo(5.2, 8.6);
+                context.lineTo(7.2, 10.6);
+                context.lineTo(11, 6.4);
             } else if (control.iconName === "close") {
                 context.moveTo(4, 4);
                 context.lineTo(12, 12);
@@ -250,6 +262,8 @@ Item {
 
     MouseArea {
         id: hitArea
+        visible: control.interactive
+        enabled: control.interactive
         anchors.centerIn: parent
         width: control.size * 1.75
         height: control.size * 1.75

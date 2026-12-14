@@ -6,23 +6,16 @@ ColumnLayout {
     id: tools
     required property var ui
     required property var vaultApi
+    property string mode: "tasks"
     signal taskRequested(var task, bool toggle)
     signal dailyNoteRequested(string path, bool create)
 
     spacing: ui.scaledSize(6)
 
-    TabBar {
-        id: tabs
-        objectName: "vaultToolTabs"
-        Layout.fillWidth: true
-        TabButton { text: qsTr("Tasks") }
-        TabButton { text: qsTr("Calendar") }
-    }
-
     ColumnLayout {
         Layout.fillWidth: true
         Layout.fillHeight: true
-        visible: tabs.currentIndex === 0
+        visible: tools.mode === "tasks"
 
         CheckBox {
             id: completed
@@ -43,7 +36,7 @@ ColumnLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
-            model: tools.visible && tabs.currentIndex === 0 && tools.vaultApi.revision >= 0
+            model: tools.visible && tools.mode === "tasks" && tools.vaultApi.revision >= 0
                 ? tools.vaultApi.tasks(completed.checked) : []
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
@@ -96,7 +89,7 @@ ColumnLayout {
         id: calendar
         Layout.fillWidth: true
         Layout.fillHeight: true
-        visible: tabs.currentIndex === 1
+        visible: tools.mode === "calendar"
         spacing: tools.ui.scaledSize(8)
 
         property date selected: new Date()

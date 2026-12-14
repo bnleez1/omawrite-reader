@@ -29,6 +29,76 @@ Rectangle {
 
     readonly property int smallText: ui.scaledSize(11)
     readonly property int bodyText: ui.scaledSize(13)
+    readonly property var defaultTabOrder: ["outline", "links", "properties", "calendar", "tasks"]
+    property var tabOrder: loadTabOrder()
+    readonly property var visibleTabs: tabOrder.filter(function(id) {
+        return hasVault || (id !== "calendar" && id !== "tasks");
+    })
+
+    function loadTabOrder() {
+        var defaults = ["outline", "links", "properties", "calendar", "tasks"];
+        if (!vaultApi)
+            return defaults;
+        try {
+            var parsed = JSON.parse(String(vaultApi.setting("rightTabOrder", "[]")));
+            if (!Array.isArray(parsed) || parsed.length === 0)
+                return defaults;
+            var cleaned = [];
+            for (var i = 0; i < parsed.length; ++i) {
+                var id = String(parsed[i]);
+                if (defaults.indexOf(id) >= 0 && cleaned.indexOf(id) < 0)
+                    cleaned.push(id);
+            }
+            for (var j = 0; j < defaults.length; ++j) {
+                if (cleaned.indexOf(defaults[j]) < 0)
+                    cleaned.push(defaults[j]);
+            }
+            return cleaned;
+        } catch (error) {
+            return defaults;
+        }
+    }
+
+    function moveTab(tabId, targetVisibleIndex) {
+        var vis = visibleTabs.slice();
+        var fromVis = vis.indexOf(tabId);
+        if (fromVis < 0 || targetVisibleIndex < 0 || targetVisibleIndex >= vis.length
+            || fromVis === targetVisibleIndex)
+            return;
+        var targetId = vis[targetVisibleIndex];
+        var next = tabOrder.slice();
+        var fromIdx = next.indexOf(tabId);
+        var toIdx = next.indexOf(targetId);
+        if (fromIdx < 0 || toIdx < 0)
+            return;
+        next.splice(fromIdx, 1);
+        next.splice(toIdx, 0, tabId);
+        tabOrder = next;
+        if (vaultApi)
+            vaultApi.setSetting("rightTabOrder", JSON.stringify(next));
+    }
+
+    function tabIcon(id) {
+        if (id === "outline") return "outline";
+        if (id === "links") return "links";
+        if (id === "properties") return "properties";
+        if (id === "calendar") return "vault-tools";
+        return "tasks";
+    }
+
+    function tabLabel(id) {
+        if (id === "outline") return qsTr("Outline");
+        if (id === "links") return qsTr("Links");
+        if (id === "properties") return qsTr("Properties");
+        if (id === "calendar") return qsTr("Calendar");
+        return qsTr("Tasks");
+    }
+
+    Component.onCompleted: {
+        if (mode === "tools")
+            mode = "tasks";
+        tabOrder = loadTabOrder();
+    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -36,67 +106,121 @@ Rectangle {
         anchors.leftMargin: 1
         spacing: ui.scaledSize(8)
 
-        RowLayout {
+        Item {
+            id: tabBar
+            objectName: "rightSidebarTabs"
+            Layout.fillWidth: true
             Layout.leftMargin: ui.scaledSize(14)
-            spacing: ui.scaledSize(14)
+            Layout.rightMargin: ui.scaledSize(14)
+            Layout.preferredHeight: ui.scaledSize(22)
 
-            FooterIconButton {
-                objectName: "outlineTab"
-                iconName: "outline"
-                size: ui.scaledSize(15)
-                iconColor: side.mode === "outline" ? ui.textColor : ui.mutedColor
-                tooltip: qsTr("Outline")
-                tooltipColor: ui.pageColor
-                tooltipTextColor: ui.textColor
-                onClicked: side.mode = "outline"
+            readonly property int iconSize: ui.scaledSize(15)
+            readonly property int count: Math.max(1, side.visibleTabs.length)
+            readonly property real stride: Math.min(ui.scaledSize(29),
+                count > 1 ? Math.max(iconSize + 4, (width - iconSize) / (count - 1)) : iconSize)
+            property string draggingId: ""
+            property real dragX: 0
+
+            component SidebarTab: Item {
+                id: tabSlot
+                required property string tabId
+                readonly property int visIndex: side.visibleTabs.indexOf(tabId)
+                readonly property bool isDragging: tabBar.draggingId === tabId
+
+                visible: visIndex >= 0
+                width: tabBar.iconSize
+                height: tabBar.height
+                z: isDragging ? 10 : 1
+                x: isDragging ? tabBar.dragX : Math.max(0, visIndex) * tabBar.stride
+
+                signal clicked()
+                onClicked: side.mode = tabId
+
+                Behavior on x {
+                    enabled: !tabSlot.isDragging
+                    NumberAnimation { duration: 110; easing.type: Easing.OutCubic }
+                }
+
+                FooterIconButton {
+                    anchors.centerIn: parent
+                    interactive: false
+                    hovered: tabMouse.containsMouse && !tabSlot.isDragging
+                    iconName: side.tabIcon(tabSlot.tabId)
+                    size: tabBar.iconSize
+                    iconColor: side.mode === tabSlot.tabId || tabSlot.isDragging
+                        ? ui.textColor : ui.mutedColor
+                    tooltip: side.tabLabel(tabSlot.tabId)
+                    tooltipColor: ui.pageColor
+                    tooltipTextColor: ui.textColor
+                }
+
+                MouseArea {
+                    id: tabMouse
+                    anchors.centerIn: parent
+                    width: tabBar.iconSize * 1.75
+                    height: tabBar.height
+                    hoverEnabled: true
+                    cursorShape: tabSlot.isDragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+
+                    property real pressX: 0
+                    property real startSlotX: 0
+                    property bool dragged: false
+
+                    onPressed: function(mouse) {
+                        pressX = mapToItem(tabBar, mouse.x, 0).x;
+                        startSlotX = tabSlot.x;
+                        dragged = false;
+                    }
+
+                    onPositionChanged: function(mouse) {
+                        if (!pressed)
+                            return;
+                        var delta = mapToItem(tabBar, mouse.x, 0).x - pressX;
+                        if (!dragged && Math.abs(delta) > 4) {
+                            dragged = true;
+                            tabBar.draggingId = tabSlot.tabId;
+                        }
+                        if (dragged) {
+                            var maxX = Math.max(0, (side.visibleTabs.length - 1) * tabBar.stride);
+                            tabBar.dragX = Math.max(0, Math.min(maxX, startSlotX + delta));
+                            var target = tabBar.stride > 0
+                                ? Math.max(0, Math.min(side.visibleTabs.length - 1,
+                                    Math.round(tabBar.dragX / tabBar.stride)))
+                                : 0;
+                            if (target !== tabSlot.visIndex)
+                                side.moveTab(tabSlot.tabId, target);
+                        }
+                    }
+
+                    onReleased: {
+                        var wasDragged = dragged;
+                        dragged = false;
+                        tabBar.draggingId = "";
+                        if (!wasDragged)
+                            tabSlot.clicked();
+                    }
+
+                    onCanceled: {
+                        dragged = false;
+                        tabBar.draggingId = "";
+                    }
+                }
             }
-            FooterIconButton {
-                objectName: "linksTab"
-                iconName: "links"
-                size: ui.scaledSize(15)
-                iconColor: side.mode === "links" ? ui.textColor : ui.mutedColor
-                tooltip: qsTr("Links")
-                tooltipColor: ui.pageColor
-                tooltipTextColor: ui.textColor
-                onClicked: side.mode = "links"
-            }
-            FooterIconButton {
-                objectName: "propertiesTab"
-                iconName: "properties"
-                size: ui.scaledSize(15)
-                iconColor: side.mode === "properties" ? ui.textColor : ui.mutedColor
-                tooltip: qsTr("Properties")
-                tooltipColor: ui.pageColor
-                tooltipTextColor: ui.textColor
-                onClicked: side.mode = "properties"
-            }
-            FooterIconButton {
-                objectName: "vaultToolsTab"
-                visible: side.hasVault
-                iconName: "vault-tools"
-                size: ui.scaledSize(15)
-                iconColor: side.mode === "tools" ? ui.textColor : ui.mutedColor
-                tooltip: qsTr("Tasks and Calendar")
-                tooltipColor: ui.pageColor
-                tooltipTextColor: ui.textColor
-                activeFocusOnTab: true
-                Accessible.role: Accessible.Button
-                Accessible.name: tooltip
-                onClicked: side.mode = "tools"
-                Keys.onReturnPressed: clicked()
-                Keys.onSpacePressed: clicked()
-            }
+
+            SidebarTab { tabId: "outline"; objectName: "outlineTab" }
+            SidebarTab { tabId: "links"; objectName: "linksTab" }
+            SidebarTab { tabId: "properties"; objectName: "propertiesTab" }
+            SidebarTab { tabId: "calendar"; objectName: "calendarTab" }
+            SidebarTab { tabId: "tasks"; objectName: "tasksTab" }
         }
 
         RowLayout {
             Layout.fillWidth: true
             Layout.leftMargin: ui.scaledSize(14)
             Layout.rightMargin: ui.scaledSize(10)
-            visible: side.mode !== "tools"
             Label {
                 Layout.fillWidth: true
-                text: side.mode === "outline" ? qsTr("Outline")
-                    : side.mode === "links" ? qsTr("Links") : qsTr("Properties")
+                text: side.tabLabel(side.mode)
                 color: ui.mutedColor
                 font.pixelSize: side.smallText
             }
@@ -362,10 +486,11 @@ Rectangle {
             Layout.leftMargin: ui.scaledSize(10)
             Layout.rightMargin: ui.scaledSize(10)
             visible: active
-            active: side.hasVault && side.mode === "tools"
+            active: side.hasVault && (side.mode === "tasks" || side.mode === "calendar")
             sourceComponent: VaultTools {
                 ui: side.ui
                 vaultApi: side.vaultApi
+                mode: side.mode
                 onTaskRequested: function(task, toggle) { side.taskRequested(task, toggle); }
                 onDailyNoteRequested: function(path, create) { side.dailyNoteRequested(path, create); }
             }

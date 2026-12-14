@@ -155,6 +155,11 @@ ApplicationWindow {
     }
 
     function requestOpen(url) {
+        var path = localPath(url);
+        if (/\.pdf$/i.test(path)) {
+            pdfViewer.openFile(url, path.slice(path.lastIndexOf("/") + 1));
+            return;
+        }
         flushReaderEdits();
         // A note with a file behind it would be auto-saved a moment later
         // anyway, so moving to another one saves it first rather than asking.
@@ -212,11 +217,14 @@ ApplicationWindow {
         return -1;
     }
 
-    // Opens a note, in this tab or a new one; a note already open in a tab
-    // is switched to. Other files open in their own app.
+    // Opens Markdown in a tab, PDFs in the viewer, and other files externally.
     function openPath(absolute, newTab, jump) {
         if (!absolute || absolute.length === 0)
             return;
+        if (/\.pdf$/i.test(absolute)) {
+            requestOpen(fileUrlFor(absolute));
+            return;
+        }
         if (!/\.(md|markdown|txt)$/i.test(absolute)) {
             Qt.openUrlExternally(fileUrlFor(absolute));
             return;
@@ -264,6 +272,16 @@ ApplicationWindow {
             for (var i = 0; i < headings.length; ++i) {
                 if (headings[i].text.toLowerCase() === wanted) {
                     jumpToHeading(i, headings[i]);
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (jump.anchor !== undefined && vaultApi) {
+            var anchoredHeadings = vaultApi.outline(backend.documentText());
+            for (var index = 0; index < anchoredHeadings.length; ++index) {
+                if (anchoredHeadings[index].anchor === jump.anchor) {
+                    jumpToHeading(index, anchoredHeadings[index]);
                     return true;
                 }
             }
@@ -321,6 +339,8 @@ ApplicationWindow {
             historyIndex = history.length - 1;
         }
         navigatingHistory = false;
+        if (hasVault)
+            vaultApi.recordRecentFile(path);
         saveWorkspace();
         if (vaultSidebar.item)
             vaultSidebar.item.reveal(path);
@@ -371,6 +391,20 @@ ApplicationWindow {
     // Where a link leads: [[a note]] in the vault, a relative link to a
     // note beside this one, or anything else in its own app.
     function followLink(url, newTab) {
+        if (url.indexOf("file://") === 0 && /\.pdf$/i.test(localPath(url))) {
+            requestOpen(url);
+            return;
+        }
+        if (url.charAt(0) === "#" && vaultApi) {
+            var anchor = url.slice(1);
+            try {
+                anchor = decodeURIComponent(anchor);
+            } catch (error) {
+            }
+            pendingJump = { anchor: anchor };
+            applyPendingJump();
+            return;
+        }
         if (url.indexOf("wikilink:") === 0) {
             var target = url.slice(9);
             try {
@@ -422,6 +456,14 @@ ApplicationWindow {
                 clean.push(parts[i]);
         }
         openPath(clean.join("/"), newTab);
+    }
+
+    function insertMarkdown(text) {
+        if (text.length === 0)
+            return;
+        setReadMode(false);
+        editor.replaceText(editor.selectionStart, editor.selectionEnd, text);
+        editor.forceActiveFocus();
     }
 
     function createNoteAndOpen(absolute, newTab) {
@@ -701,6 +743,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Ctrl+S"
+        enabled: !pdfViewer.visible
         onActivated: {
             win.flushReaderEdits();
             backend.save();
@@ -709,6 +752,7 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Ctrl+E"
+        enabled: !pdfViewer.visible
         onActivated: win.setReadMode(!win.readMode)
     }
 
@@ -721,34 +765,35 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Ctrl+H"
+        enabled: !pdfViewer.visible
         onActivated: win.openSearch(true)
     }
 
     Shortcut {
         sequence: "Ctrl+B"
         context: Qt.WindowShortcut
-        enabled: !win.readMode
+        enabled: !win.readMode && !pdfViewer.visible
         onActivated: editor.wrapSelection("**")
     }
 
     Shortcut {
         sequence: "Ctrl+I"
         context: Qt.WindowShortcut
-        enabled: !win.readMode
+        enabled: !win.readMode && !pdfViewer.visible
         onActivated: editor.wrapSelection("*")
     }
 
     Shortcut {
         sequence: "Ctrl+Shift+X"
         context: Qt.WindowShortcut
-        enabled: !win.readMode
+        enabled: !win.readMode && !pdfViewer.visible
         onActivated: editor.wrapSelection("~~")
     }
 
     Shortcut {
         sequence: "Ctrl+K"
         context: Qt.WindowShortcut
-        enabled: !win.readMode
+        enabled: !win.readMode && !pdfViewer.visible
         onActivated: editor.insertLink()
     }
 
@@ -816,8 +861,13 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Ctrl+W"
-        enabled: win.vaultApi !== null
-        onActivated: win.closeTab(win.currentTab)
+        enabled: win.vaultApi !== null || pdfViewer.opened
+        onActivated: {
+            if (pdfViewer.opened)
+                pdfViewer.close();
+            else
+                win.closeTab(win.currentTab);
+        }
     }
 
     Shortcut {
@@ -846,16 +896,19 @@ ApplicationWindow {
 
     Shortcut {
         sequence: "Ctrl+Shift+S"
+        enabled: !pdfViewer.visible
         onActivated: { win.flushReaderEdits(); backend.saveAsDialog() }
     }
 
     Shortcut {
         sequence: "Ctrl+P"
+        enabled: !pdfViewer.visible
         onActivated: { win.flushReaderEdits(); backend.printDocument() }
     }
 
     Shortcut {
         sequence: "Ctrl+Shift+C"
+        enabled: !pdfViewer.visible
         onActivated: { win.flushReaderEdits(); backend.copyAsHtml() }
     }
 
@@ -867,23 +920,26 @@ ApplicationWindow {
     Shortcut {
         sequence: "Ctrl+Z"
         context: Qt.WindowShortcut
+        enabled: !pdfViewer.visible
         onActivated: win.readMode ? reader.undo() : editor.undo()
     }
 
     Shortcut {
         sequences: ["Ctrl+Shift+Z", "Ctrl+Y"]
         context: Qt.WindowShortcut
+        enabled: !pdfViewer.visible
         onActivated: win.readMode ? reader.redo() : editor.redo()
     }
 
     Shortcut {
         sequence: "Ctrl+F"
+        enabled: !pdfViewer.visible
         onActivated: win.openSearch(false)
     }
 
     Shortcut {
         sequence: "Ctrl+G"
-        enabled: win.searchOpen
+        enabled: win.searchOpen && !pdfViewer.visible
         onActivated: win.moveSearch(1)
     }
 
@@ -984,6 +1040,15 @@ ApplicationWindow {
                 win.pendingAction = "";
             }
             backend.setStatus(message);
+        }
+    }
+
+    PdfViewer {
+        id: pdfViewer
+        ui: win
+        onDocumentReady: function(file) {
+            if (win.hasVault)
+                win.vaultApi.recordRecentFile(win.localPath(file));
         }
     }
 
@@ -2281,6 +2346,9 @@ ApplicationWindow {
                             ? win.currentPath.slice(0, win.currentPath.lastIndexOf("/")) : "");
                 }
                 onExpandedEdited: function(folders) { win.setExpandedFolders(folders); }
+                onTemplateRequested: function(absolute) {
+                    win.insertMarkdown(win.vaultApi.templateText(absolute, win.currentPath));
+                }
                 Component.onCompleted: reveal(win.currentPath)
             }
         }
@@ -2302,6 +2370,11 @@ ApplicationWindow {
                 mode: win.vaultApi ? String(win.vaultApi.setting("rightMode", "outline")) : "outline"
                 onModeChanged: if (win.vaultApi) win.vaultApi.setSetting("rightMode", mode)
                 onHeadingRequested: function(index, heading) { win.jumpToHeading(index, heading); }
+                onContentsRequested: {
+                    var contents = win.vaultApi.tableOfContents(backend.documentText());
+                    if (contents.length > 0)
+                        win.insertMarkdown("\n\n" + contents + "\n\n");
+                }
                 onOpenRequested: function(absolute, newTab) { win.openPath(absolute, newTab); }
                 onJumpRequested: function(absolute, position, length) {
                     win.openPath(absolute, false, { position: position, length: length });

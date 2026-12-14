@@ -121,10 +121,17 @@ int main(int argc, char *argv[]) {
         return -1;
     }
 
-    backend.setParentWindow(qobject_cast<QWindow *>(engine.rootObjects().constFirst()));
+    QObject *window = engine.rootObjects().constFirst();
+    backend.setParentWindow(qobject_cast<QWindow *>(window));
 
-    if (!argument.isEmpty() && !folderArgument)
-        backend.openOrStartFile(QUrl::fromLocalFile(args.at(1)));
+    if (!argument.isEmpty() && !folderArgument) {
+        if (argument.endsWith(QLatin1String(".pdf"), Qt::CaseInsensitive)) {
+            const QVariant url = QUrl::fromLocalFile(argument);
+            QMetaObject::invokeMethod(window, "requestOpen", Q_ARG(QVariant, url));
+        } else {
+            backend.openOrStartFile(QUrl::fromLocalFile(args.at(1)));
+        }
+    }
 
     return app.exec();
 }

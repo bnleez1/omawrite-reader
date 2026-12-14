@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// The vault's files and a search across them, as in Obsidian's left sidebar.
+// Browse, search and bookmark files in the vault.
 Rectangle {
     id: side
 
@@ -14,6 +14,12 @@ Rectangle {
     property string mode: "files"
     property var rows: []
     property var results: []
+    readonly property var bookmarks: vaultApi ? vaultApi.bookmarks : []
+    readonly property var recentFiles: vaultApi ? vaultApi.recentFiles : []
+    readonly property var templates: hasVault && vaultApi.revision >= 0 ? vaultApi.templates() : []
+    readonly property bool showingFileList: mode === "bookmarks" || mode === "recent" || mode === "templates"
+    readonly property bool canBookmarkCurrent: hasVault && /\.(md|markdown|txt|pdf)$/i.test(currentPath)
+                                               && vaultApi.contains(currentPath)
 
     signal openRequested(string absolute, bool newTab)
     signal jumpRequested(string absolute, int position, int length)
@@ -22,6 +28,7 @@ Rectangle {
     signal trashRequested(string path, bool folder)
     signal openVaultRequested()
     signal expandedEdited(var folders)
+    signal templateRequested(string absolute)
 
     color: ui.panelColor
     clip: true
@@ -88,6 +95,10 @@ Rectangle {
         return qsTr("%n words", "", words);
     }
 
+    function isBookmarked(path) {
+        return bookmarks.some(bookmark => bookmark.absolute === path);
+    }
+
     onExpandedChanged: refreshRows()
     onHasVaultChanged: refreshRows()
     Component.onCompleted: refreshRows()
@@ -142,9 +153,45 @@ Rectangle {
                 tooltipTextColor: ui.textColor
                 onClicked: side.showSearch()
             }
+            FooterIconButton {
+                objectName: "bookmarksTab"
+                iconName: "bookmark"
+                size: ui.scaledSize(15)
+                iconColor: side.mode === "bookmarks" ? ui.textColor : ui.mutedColor
+                tooltip: qsTr("Bookmarks")
+                tooltipColor: ui.pageColor
+                tooltipTextColor: ui.textColor
+                activeFocusOnTab: true
+                Accessible.role: Accessible.Button
+                Accessible.name: tooltip
+                onClicked: side.mode = "bookmarks"
+                Keys.onReturnPressed: clicked()
+                Keys.onSpacePressed: clicked()
+            }
+            FooterIconButton {
+                objectName: "recentFilesTab"
+                iconName: "recent"
+                size: ui.scaledSize(15)
+                iconColor: side.mode === "recent" ? ui.textColor : ui.mutedColor
+                tooltip: qsTr("Recent Files")
+                tooltipColor: ui.pageColor
+                tooltipTextColor: ui.textColor
+                onClicked: side.mode = "recent"
+            }
+            FooterIconButton {
+                objectName: "templatesTab"
+                iconName: "template"
+                size: ui.scaledSize(15)
+                iconColor: side.mode === "templates" ? ui.textColor : ui.mutedColor
+                tooltip: qsTr("Templates")
+                tooltipColor: ui.pageColor
+                tooltipTextColor: ui.textColor
+                onClicked: side.mode = "templates"
+            }
             Item { Layout.fillWidth: true; height: 1 }
             FooterIconButton {
                 iconName: "new-note"
+                visible: side.mode === "files" || side.mode === "search"
                 size: ui.scaledSize(15)
                 iconColor: ui.mutedColor
                 tooltip: qsTr("New Note")
@@ -154,6 +201,7 @@ Rectangle {
             }
             FooterIconButton {
                 iconName: "new-folder"
+                visible: side.mode === "files" || side.mode === "search"
                 size: ui.scaledSize(15)
                 iconColor: ui.mutedColor
                 tooltip: qsTr("New Folder")
@@ -163,6 +211,7 @@ Rectangle {
             }
             FooterIconButton {
                 iconName: "collapse"
+                visible: side.mode === "files" || side.mode === "search"
                 size: ui.scaledSize(15)
                 iconColor: ui.mutedColor
                 tooltip: qsTr("Collapse All")
@@ -283,6 +332,102 @@ Rectangle {
                                                mouse.button === Qt.MiddleButton
                                                || (mouse.modifiers & Qt.ControlModifier));
                         }
+                    }
+                }
+            }
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.leftMargin: ui.scaledSize(10)
+            Layout.rightMargin: ui.scaledSize(10)
+            visible: side.hasVault && side.showingFileList
+            spacing: ui.scaledSize(6)
+
+            RowLayout {
+                Label {
+                    Layout.fillWidth: true
+                    text: side.mode === "recent" ? qsTr("Recent Files")
+                        : side.mode === "templates" ? qsTr("Templates") : qsTr("Bookmarks")
+                    color: ui.textColor
+                    font.pixelSize: side.bodyText
+                }
+                Button {
+                    objectName: "bookmarkCurrent"
+                    visible: side.mode === "bookmarks" && side.canBookmarkCurrent
+                    text: side.isBookmarked(side.currentPath) ? qsTr("Remove Bookmark") : qsTr("Bookmark Current File")
+                    onClicked: side.vaultApi.setBookmarked(side.currentPath, !side.isBookmarked(side.currentPath))
+                }
+            }
+
+            Label {
+                Layout.fillWidth: true
+                visible: bookmarkList.count === 0
+                wrapMode: Text.WordWrap
+                text: side.mode === "recent" ? qsTr("No recent files.")
+                    : side.mode === "templates" ? qsTr("Add Markdown files to your vault’s Templates folder.")
+                    : qsTr("No bookmarks yet.")
+                color: ui.mutedColor
+                font.pixelSize: side.bodyText
+            }
+
+            ListView {
+                id: bookmarkList
+                objectName: "sidebarFileList"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                model: side.mode === "recent" ? side.recentFiles
+                    : side.mode === "templates" ? side.templates : side.bookmarks
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                delegate: RowLayout {
+                    id: bookmarkRow
+                    required property var modelData
+                    width: bookmarkList.width
+                    spacing: ui.scaledSize(6)
+
+                    ItemDelegate {
+                        objectName: "sidebarFileAction"
+                        Layout.fillWidth: true
+                        enabled: bookmarkRow.modelData.available
+                        text: bookmarkRow.modelData.name
+                        contentItem: Column {
+                            Label {
+                                width: parent.width
+                                text: bookmarkRow.modelData.name
+                                textFormat: Text.PlainText
+                                color: ui.textColor
+                                font.pixelSize: side.bodyText
+                                elide: Text.ElideRight
+                            }
+                            Label {
+                                width: parent.width
+                                visible: text.length > 0
+                                text: bookmarkRow.modelData.available ? bookmarkRow.modelData.folder : qsTr("File unavailable")
+                                textFormat: Text.PlainText
+                                color: ui.mutedColor
+                                font.pixelSize: side.smallText
+                                elide: Text.ElideMiddle
+                            }
+                        }
+                        onClicked: {
+                            if (side.mode === "templates")
+                                side.templateRequested(bookmarkRow.modelData.absolute);
+                            else
+                                side.openRequested(bookmarkRow.modelData.absolute, false);
+                        }
+                    }
+                    ToolButton {
+                        objectName: "removeBookmark"
+                        visible: side.mode === "bookmarks"
+                        text: "×"
+                        Accessible.name: qsTr("Remove Bookmark")
+                        ToolTip.text: Accessible.name
+                        ToolTip.visible: hovered
+                        onClicked: side.vaultApi.setBookmarked(bookmarkRow.modelData.absolute, false)
                     }
                 }
             }
@@ -418,6 +563,13 @@ Rectangle {
             visible: contextMenu.row.folder === false
             height: visible ? implicitHeight : 0
             onTriggered: side.openRequested(contextMenu.row.absolute, true)
+        }
+        MenuItem {
+            text: side.isBookmarked(contextMenu.row.absolute) ? qsTr("Remove Bookmark") : qsTr("Bookmark File")
+            visible: contextMenu.row.folder === false && /\.(md|markdown|txt|pdf)$/i.test(contextMenu.row.absolute)
+            height: visible ? implicitHeight : 0
+            onTriggered: side.vaultApi.setBookmarked(contextMenu.row.absolute,
+                                                    !side.isBookmarked(contextMenu.row.absolute))
         }
         MenuItem {
             text: qsTr("New Note Here")

@@ -12,7 +12,7 @@ endif()
 # Widgets and PrintSupport are for the system print dialog, which is why the
 # app runs a QApplication rather than a QGuiApplication.
 find_package(Qt6 REQUIRED COMPONENTS
-  Core Gui Concurrent Widgets PrintSupport Qml Quick QuickControls2 DBus Test GuiPrivate)
+  Core Gui Concurrent Widgets PrintSupport Qml Quick QuickControls2 PdfQuick DBus Test GuiPrivate)
 
 # Everything but main.cpp, shared by the app and the tests, so each source
 # compiles once and a new file in src/ needs no line here.

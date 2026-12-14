@@ -105,6 +105,6 @@ Exec=omawrite %f
 Icon=omawrite
 Terminal=false
 Categories=Office;WordProcessor;TextEditor;
-MimeType=text/markdown;text/x-markdown;text/plain;
+MimeType=text/markdown;text/x-markdown;text/plain;application/pdf;
 Keywords=markdown;write;notes;text;editor;
 StartupWMClass=omawrite

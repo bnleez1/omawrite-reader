@@ -123,6 +123,26 @@ Item {
                 context.arc(7, 7, 4.2, 0, Math.PI * 2);
                 context.moveTo(10.2, 10.2);
                 context.lineTo(13.8, 13.8);
+            } else if (control.iconName === "recent") {
+                context.arc(8, 8, 5.5, 0, Math.PI * 2);
+                context.moveTo(8, 4.7);
+                context.lineTo(8, 8);
+                context.lineTo(10.5, 9.5);
+            } else if (control.iconName === "template") {
+                context.rect(3, 2.5, 10, 11);
+                context.moveTo(5, 5.5);
+                context.lineTo(11, 5.5);
+                context.moveTo(5, 8);
+                context.lineTo(11, 8);
+                context.moveTo(5, 10.5);
+                context.lineTo(8, 10.5);
+            } else if (control.iconName === "bookmark") {
+                context.moveTo(4, 2.5);
+                context.lineTo(12, 2.5);
+                context.lineTo(12, 13.5);
+                context.lineTo(8, 10.5);
+                context.lineTo(4, 13.5);
+                context.closePath();
             } else if (control.iconName === "new-note") {
                 // A page with a plus.
                 context.moveTo(9.5, 2.5);

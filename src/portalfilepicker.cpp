@@ -113,13 +113,19 @@ PortalFilePicker::~PortalFilePicker() {
 }
 
 void PortalFilePicker::openFile(const QString &folder) {
+    const PortalFileFilter supportedFiles = {
+        tr("Markdown and PDF files"),
+        {{0, QStringLiteral("*.md")}, {0, QStringLiteral("*.markdown")}, {0, QStringLiteral("*.pdf")}},
+    };
+    PortalFileFilters filters = documentFilters();
+    filters.prepend(supportedFiles);
     QVariantMap options;
     options.insert(QStringLiteral("accept_label"), tr("Open"));
     options.insert(QStringLiteral("modal"), true);
     options.insert(QStringLiteral("multiple"), false);
     options.insert(QStringLiteral("current_folder"), portalPathBytes(existingFolderOrHome(folder)));
-    options.insert(QStringLiteral("filters"), QVariant::fromValue(documentFilters()));
-    options.insert(QStringLiteral("current_filter"), QVariant::fromValue(markdownFilter()));
+    options.insert(QStringLiteral("filters"), QVariant::fromValue(filters));
+    options.insert(QStringLiteral("current_filter"), QVariant::fromValue(supportedFiles));
     requestFile(QStringLiteral("OpenFile"), tr("Open File"), options, Action::Open);
 }
 

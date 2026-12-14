@@ -16,6 +16,7 @@ Rectangle {
     property bool hasVault: false
 
     signal headingRequested(int index, var heading)
+    signal contentsRequested()
     signal openRequested(string absolute, bool newTab)
     signal jumpRequested(string absolute, int position, int length)
     signal createRequested(string target)
@@ -76,12 +77,23 @@ Rectangle {
             }
         }
 
-        Label {
+        RowLayout {
+            Layout.fillWidth: true
             Layout.leftMargin: ui.scaledSize(14)
-            text: side.mode === "outline" ? qsTr("Outline")
-                : side.mode === "links" ? qsTr("Links") : qsTr("Properties")
-            color: ui.mutedColor
-            font.pixelSize: side.smallText
+            Layout.rightMargin: ui.scaledSize(10)
+            Label {
+                Layout.fillWidth: true
+                text: side.mode === "outline" ? qsTr("Outline")
+                    : side.mode === "links" ? qsTr("Links") : qsTr("Properties")
+                color: ui.mutedColor
+                font.pixelSize: side.smallText
+            }
+            Button {
+                objectName: "insertTableOfContents"
+                visible: side.mode === "outline" && side.outline.length > 0
+                text: qsTr("Insert Table of Contents")
+                onClicked: side.contentsRequested()
+            }
         }
 
         // Outline

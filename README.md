@@ -44,6 +44,13 @@ upstream documentation, updated only where this fork changes behaviour.
     and outgoing links, and its **properties** (YAML frontmatter). Read mode hides
     the frontmatter, and read-mode edits keep it and the wikilinks as written.
   - The footer adds **backlink and character counts**.
+  - **Bookmarks** and **Recent Files** live in the left sidebar. Right-click
+    a note or PDF in the file tree to bookmark it.
+  - The **Outline** can insert a linked **Table of Contents** into a note.
+  - **Templates** inserts Markdown from the vault's Templates folder. Use
+    `{{title}}`, `{{date}}` and `{{time}}` to fill in those values at insertion.
+
+  PDFs open in a read-only viewer in Write, with page navigation and zoom.
 
   A file inside an Obsidian vault opens that vault automatically. `omawrite FOLDER`
   opens a folder as a vault, and the last vault comes back on the next start.
@@ -76,8 +83,8 @@ rm ~/.local/bin/omawrite ~/.local/share/applications/omawrite.desktop
 ```
 
 Updates to the `omawrite` package don't reach this copy; rebuild from this repository
-to update it. Building needs `md4c` as well as the requirements below. On Arch it is
-already installed as a dependency of `qt6-base`.
+to update it. Building also needs `md4c` and the Qt PDF Quick module. On Arch,
+`qt6-base` depends on `md4c` and `qt6-webengine` supplies Qt PDF Quick.
 
 ### Automatic updates (optional)
 

@@ -3,6 +3,7 @@
 #include "backend.h"
 
 #include <QCollator>
+#include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -25,6 +26,21 @@
 namespace {
 
 const QString rootSetting = QStringLiteral("vault/root");
+
+QString bookmarkGroup(const QString &root) {
+    return QStringLiteral("vaultBookmarks/") + QString::fromLatin1(QUrl::toPercentEncoding(root));
+}
+
+QString recentFilesGroup(const QString &root) {
+    return QStringLiteral("vaultRecentFiles/") + QString::fromLatin1(QUrl::toPercentEncoding(root));
+}
+
+bool isBookmarkable(const QString &path) {
+    return path.endsWith(QLatin1String(".md"), Qt::CaseInsensitive)
+        || path.endsWith(QLatin1String(".markdown"), Qt::CaseInsensitive)
+        || path.endsWith(QLatin1String(".txt"), Qt::CaseInsensitive)
+        || path.endsWith(QLatin1String(".pdf"), Qt::CaseInsensitive);
+}
 
 // The kinds of file Obsidian lists besides notes.
 bool listedAttachment(const QString &suffix) {
@@ -146,6 +162,8 @@ Vault::Vault(QObject *parent)
     connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this,
             [this]() { m_rescanTimer.start(); });
     connect(&m_scanWatcher, &QFutureWatcher<Index>::finished, this, &Vault::finishScan);
+    connect(this, &Vault::indexChanged, this, &Vault::bookmarksChanged);
+    connect(this, &Vault::indexChanged, this, &Vault::recentFilesChanged);
 }
 
 Vault::~Vault() {
@@ -785,6 +803,155 @@ bool Vault::fileExists(const QString &absolute) const {
     return !absolute.isEmpty() && QFileInfo(absolute).isFile();
 }
 
+QVariantList Vault::bookmarks() const {
+    if (m_root.isEmpty())
+        return {};
+
+    QSettings settings;
+    settings.beginGroup(bookmarkGroup(m_root));
+    QStringList paths;
+    for (const QString &key : settings.childKeys())
+        paths.append(settings.value(key).toString());
+    paths.sort(Qt::CaseInsensitive);
+
+    QVariantList rows;
+    for (const QString &rel : std::as_const(paths)) {
+        const QString absolute = absolutePath(rel);
+        if (!contains(absolute) || !isBookmarkable(rel))
+            continue;
+        rows.append(QVariantMap{
+            {QStringLiteral("absolute"), absolute},
+            {QStringLiteral("name"), displayName(rel, rel.endsWith(QLatin1String(".md"), Qt::CaseInsensitive))},
+            {QStringLiteral("folder"), parentRel(rel)},
+            {QStringLiteral("available"), fileExists(absolute)},
+        });
+    }
+    return rows;
+}
+
+void Vault::setBookmarked(const QString &absolute, bool bookmarked) {
+    const QString rel = relativePath(absolute);
+    if (!isBookmarkable(rel) || (bookmarked && !fileExists(absolute)))
+        return;
+
+    // Independent keys let separate Write windows save different bookmarks.
+    QSettings settings;
+    settings.beginGroup(bookmarkGroup(m_root));
+    const QString key = QString::fromLatin1(QUrl::toPercentEncoding(rel));
+    if (bookmarked)
+        settings.setValue(key, rel);
+    else
+        settings.remove(key);
+    settings.sync();
+    if (settings.status() != QSettings::NoError)
+        emit statusMessage(tr("Could not save the bookmark."));
+    emit bookmarksChanged();
+}
+
+QVariantList Vault::recentFiles() const {
+    if (m_root.isEmpty())
+        return {};
+
+    QSettings settings;
+    settings.beginGroup(recentFilesGroup(m_root));
+    QList<QPair<qint64, QString>> entries;
+    for (const QString &key : settings.childKeys()) {
+        const QString rel = QUrl::fromPercentEncoding(key.toLatin1());
+        if (contains(absolutePath(rel)) && isBookmarkable(rel) && fileExists(absolutePath(rel)))
+            entries.append({settings.value(key).toLongLong(), rel});
+    }
+    std::sort(entries.begin(), entries.end(), std::greater<>());
+
+    QVariantList rows;
+    for (const auto &[timestamp, rel] : std::as_const(entries)) {
+        if (rows.size() == 30)
+            break;
+        const bool markdown = rel.endsWith(QLatin1String(".md"), Qt::CaseInsensitive);
+        rows.append(QVariantMap{{QStringLiteral("absolute"), absolutePath(rel)},
+                                {QStringLiteral("name"), displayName(rel, markdown)},
+                                {QStringLiteral("folder"), parentRel(rel)},
+                                {QStringLiteral("available"), true}});
+    }
+    return rows;
+}
+
+void Vault::recordRecentFile(const QString &absolute) {
+    const QString rel = relativePath(absolute);
+    if (!isBookmarkable(rel) || !fileExists(absolute))
+        return;
+    QSettings settings;
+    settings.beginGroup(recentFilesGroup(m_root));
+    settings.setValue(QString::fromLatin1(QUrl::toPercentEncoding(rel)), QDateTime::currentMSecsSinceEpoch());
+    // A long-running vault should not accumulate a settings entry per file.
+    QStringList keys = settings.childKeys();
+    if (keys.size() > 30) {
+        std::sort(keys.begin(), keys.end(), [&settings](const QString &a, const QString &b) {
+            return settings.value(a).toLongLong() > settings.value(b).toLongLong();
+        });
+        for (qsizetype i = 30; i < keys.size(); ++i)
+            settings.remove(keys.at(i));
+    }
+    settings.sync();
+    emit recentFilesChanged();
+}
+
+QVariantList Vault::templates() const {
+    if (m_root.isEmpty())
+        return {};
+    QString folder = QStringLiteral("Templates");
+    QFile config(absolutePath(QStringLiteral(".obsidian/templates.json")));
+    if (config.open(QIODevice::ReadOnly)) {
+        const QString configured = QJsonDocument::fromJson(config.readAll()).object()
+            .value(QStringLiteral("folder")).toString();
+        if (!configured.isEmpty() && contains(absolutePath(configured)))
+            folder = QDir::cleanPath(configured);
+    }
+
+    QStringList matches;
+    for (const Note &note : m_index->notes) {
+        if (note.markdown && note.rel.startsWith(folder + QLatin1Char('/')))
+            matches.append(note.rel);
+    }
+    matches.sort(Qt::CaseInsensitive);
+    QVariantList rows;
+    for (const QString &rel : std::as_const(matches)) {
+        QVariantMap row = noteRow(m_index->notes.value(rel));
+        row.insert(QStringLiteral("available"), fileExists(absolutePath(rel)));
+        rows.append(row);
+    }
+    return rows;
+}
+
+QString Vault::templateText(const QString &absolute, const QString &notePath) const {
+    const QVariantList available = templates();
+    const auto selected = std::find_if(available.cbegin(), available.cend(), [&absolute](const QVariant &entry) {
+        return entry.toMap().value(QStringLiteral("absolute")).toString() == absolute;
+    });
+    if (selected == available.cend())
+        return {};
+
+    const QDateTime now = QDateTime::currentDateTime();
+    const QString title = notePath.isEmpty() ? tr("Untitled") : QFileInfo(notePath).completeBaseName();
+    const QString source = readText(absolute);
+    static const QRegularExpression token(QStringLiteral(R"(\{\{\s*(title|date|time)\s*\}\})"));
+    QString result;
+    qsizetype offset = 0;
+    auto matches = token.globalMatch(source);
+    while (matches.hasNext()) {
+        const auto match = matches.next();
+        result += source.mid(offset, match.capturedStart() - offset);
+        const QString key = match.captured(1);
+        if (key == QLatin1String("title"))
+            result += title;
+        else if (key == QLatin1String("date"))
+            result += now.date().toString(Qt::ISODate);
+        else
+            result += now.time().toString(QStringLiteral("HH:mm"));
+        offset = match.capturedEnd();
+    }
+    return result + source.mid(offset);
+}
+
 QVariant Vault::setting(const QString &key, const QVariant &fallback) const {
     return QSettings().value(QStringLiteral("vaultLayout/") + key, fallback);
 }
@@ -837,7 +1004,9 @@ bool Vault::moveToTrash(const QString &rel) {
 
 QVariantList Vault::outline(const QString &text) {
     QVariantList headings;
+    QSet<QString> anchors;
     static const QRegularExpression heading(QStringLiteral("^ {0,3}(#{1,6})[ \\t]+(.*?)(?:[ \\t]+#+)?[ \\t]*$"));
+    static const QRegularExpression punctuation(QStringLiteral(R"([^\p{L}\p{M}\p{N}_ -])"));
     const int skip = frontmatterLength(text);
     bool inFence = false;
     for (const Line &line : splitLines(text)) {
@@ -852,11 +1021,40 @@ QVariantList Vault::outline(const QString &text) {
         const QRegularExpressionMatch match = heading.match(line.text);
         if (!match.hasMatch() || match.captured(2).trimmed().isEmpty())
             continue;
+        const QString title = cleanHeading(match.captured(2));
+        const QString base = title.toLower().remove(punctuation).replace(QLatin1Char(' '), QLatin1Char('-'));
+        QString anchor = base;
+        for (int i = 1; anchor.isEmpty() || anchors.contains(anchor); ++i)
+            anchor = base + QLatin1Char('-') + QString::number(i);
+        anchors.insert(anchor);
         headings.append(QVariantMap{{QStringLiteral("level"), int(match.capturedLength(1))},
-                                    {QStringLiteral("text"), cleanHeading(match.captured(2))},
+                                    {QStringLiteral("text"), title},
+                                    {QStringLiteral("anchor"), anchor},
                                     {QStringLiteral("position"), line.start}});
     }
     return headings;
+}
+
+QString Vault::tableOfContents(const QString &text) {
+    QStringList lines;
+    QList<int> levels;
+    const QVariantList headings = outline(text);
+    for (const QVariant &heading : headings) {
+        const QVariantMap row = heading.toMap();
+        const int level = row.value(QStringLiteral("level")).toInt();
+        while (!levels.isEmpty() && levels.last() >= level)
+            levels.removeLast();
+        const QString indent(levels.size() * 4, QLatin1Char(' '));
+        levels.append(level);
+
+        QString label = row.value(QStringLiteral("text")).toString();
+        label.replace(QLatin1String("\\"), QLatin1String("\\\\"));
+        label.replace(QLatin1String("["), QLatin1String("\\["));
+        label.replace(QLatin1String("]"), QLatin1String("\\]"));
+        const QString anchor = QString::fromLatin1(QUrl::toPercentEncoding(row.value(QStringLiteral("anchor")).toString()));
+        lines.append(indent + QStringLiteral("- [%1](#%2)").arg(label, anchor));
+    }
+    return lines.join(QLatin1Char('\n'));
 }
 
 QVariantList Vault::properties(const QString &text) {

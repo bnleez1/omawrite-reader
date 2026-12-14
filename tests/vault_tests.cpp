@@ -1,5 +1,7 @@
 #include <QDir>
 #include <QFile>
+#include <QPainter>
+#include <QPdfWriter>
 #include <QQmlComponent>
 #include <QQmlContext>
 #include <QQmlEngine>
@@ -80,6 +82,140 @@ private slots:
         QCOMPARE(properties.at(2).toMap().value("items").toStringList(), (QStringList{"one", "two"}));
         QCOMPARE(properties.at(3).toMap().value("key").toString(), QString("empty"));
         QVERIFY(Vault::properties("No frontmatter").isEmpty());
+    }
+
+    void savesBookmarksAndRecentFilesForEachVault() {
+        QTemporaryDir first;
+        QTemporaryDir second;
+        QVERIFY(first.isValid() && second.isValid());
+        const QString alpha = first.filePath("Notes/Alpha.md");
+        const QString beta = first.filePath("Notes/Beta.md");
+        write(alpha, "# Alpha\n");
+        write(beta, "# Beta\n");
+        write(second.filePath("Notes/Alpha.md"), "A different note\n");
+
+        Vault vault;
+        vault.setRoot(first.path());
+        vault.setBookmarked(alpha, true);
+        vault.setBookmarked(alpha, true);
+        vault.setBookmarked(second.filePath("Notes/Alpha.md"), true);
+        QCOMPARE(names(vault.bookmarks()), QStringList{"Alpha"});
+        vault.recordRecentFile(alpha);
+        QTest::qWait(2);
+        vault.recordRecentFile(beta);
+        QCOMPARE(names(vault.recentFiles()), (QStringList{"Beta", "Alpha"}));
+
+        Vault reopened;
+        reopened.setRoot(first.path());
+        QCOMPARE(names(reopened.bookmarks()), QStringList{"Alpha"});
+        QCOMPARE(names(reopened.recentFiles()), (QStringList{"Beta", "Alpha"}));
+        reopened.setRoot(second.path());
+        QVERIFY(reopened.bookmarks().isEmpty());
+        QVERIFY(reopened.recentFiles().isEmpty());
+        reopened.setRoot(first.path());
+        QVERIFY(QFile::remove(alpha));
+        QCOMPARE(reopened.bookmarks().at(0).toMap().value("available").toBool(), false);
+        QCOMPARE(names(reopened.recentFiles()), QStringList{"Beta"});
+        reopened.setBookmarked(alpha, false);
+        QVERIFY(reopened.bookmarks().isEmpty());
+    }
+
+    void buildsContentsAndRendersTemplatesAsText() {
+        const QString source = "# First\n#### Long heading?\n## First\n```\n# Ignore\n```\n";
+        QCOMPARE(Vault::tableOfContents(source),
+                 QString("- [First](#first)\n    - [Long heading?](#long-heading)\n    - [First](#first-1)"));
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString note = dir.filePath("Note.md");
+        const QString templ = dir.filePath("Templates/Daily.md");
+        write(templ, "# {{title}}\n{{ date }} {{time}}\n{{unknown}}");
+        write(note, "Note text");
+        Vault vault;
+        vault.setRoot(dir.path());
+        QTRY_VERIFY(!vault.indexing());
+        QCOMPARE(names(vault.templates()), QStringList{"Daily"});
+        const QString rendered = vault.templateText(templ, note);
+        QVERIFY(rendered.startsWith("# Note\n" + QDate::currentDate().toString(Qt::ISODate) + " "));
+        QVERIFY(rendered.endsWith("\n{{unknown}}"));
+        QVERIFY(vault.templateText(note, note).isEmpty());
+    }
+
+    void opensPdfAndKeepsTheMarkdownDocument() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString note = dir.filePath("Note.md");
+        const QString pdf = dir.filePath("Two pages # records.PDF");
+        write(note, "# Note\n");
+        write(dir.filePath("Templates/Note starter.md"), "# Template for {{title}}\n");
+        {
+            QPdfWriter writer(pdf);
+            QPainter painter(&writer);
+            QVERIFY(painter.isActive());
+            painter.drawText(1000, 1000, QStringLiteral("Page one"));
+            QVERIFY(writer.newPage());
+            painter.drawText(1000, 1000, QStringLiteral("Page two"));
+        }
+
+        Vault vault;
+        Backend backend;
+        vault.setRoot(dir.path());
+        vault.setSetting("rightOpen", true);
+        vault.setSetting("rightMode", "outline");
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("vault", &vault);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(QFINDTESTDATA("../src/Main.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        QVERIFY(QMetaObject::invokeMethod(window, "openPath", Q_ARG(QVariant, note),
+                                          Q_ARG(QVariant, false), Q_ARG(QVariant, QVariant())));
+        QCOMPARE(window->property("currentPath").toString(), note);
+
+        auto *bookmarkTab = window->findChild<QObject *>("bookmarksTab");
+        auto *bookmarkAction = window->findChild<QObject *>("bookmarkCurrent");
+        QVERIFY(bookmarkTab && bookmarkAction);
+        QVERIFY(QMetaObject::invokeMethod(bookmarkTab, "clicked"));
+        auto *sidebarFiles = window->findChild<QObject *>("sidebarFileList");
+        QTRY_VERIFY(sidebarFiles && sidebarFiles->property("visible").toBool());
+        QVERIFY(QMetaObject::invokeMethod(bookmarkAction, "clicked"));
+        QTRY_COMPARE(sidebarFiles->property("count").toInt(), 1);
+        const QString shots = qEnvironmentVariable("VAULT_TEST_SHOTS");
+        if (!shots.isEmpty()) {
+            QTest::qWait(100);
+            window->grabWindow().save(shots + "/bookmarks.png");
+        }
+
+        QVERIFY(QMetaObject::invokeMethod(window, "openPath", Q_ARG(QVariant, pdf),
+                                          Q_ARG(QVariant, false), Q_ARG(QVariant, QVariant())));
+        auto *viewer = window->findChild<QObject *>("pdfViewer");
+        QTRY_VERIFY(viewer && viewer->property("opened").toBool());
+        QTRY_VERIFY(viewer->property("ready").toBool());
+        QCOMPARE(viewer->property("pageCount").toInt(), 2);
+        QTRY_VERIFY(names(vault.recentFiles()).contains("Two pages # records.PDF"));
+        if (!shots.isEmpty())
+            window->grabWindow().save(shots + "/pdf.png");
+        QCOMPARE(window->property("currentPath").toString(), note);
+        QVERIFY(QMetaObject::invokeMethod(viewer, "close"));
+        QTRY_VERIFY(!viewer->property("opened").toBool());
+        QCOMPARE(window->property("currentPath").toString(), note);
+
+        auto *templatesTab = window->findChild<QObject *>("templatesTab");
+        QVERIFY(templatesTab && QMetaObject::invokeMethod(templatesTab, "clicked"));
+        QTRY_COMPARE(sidebarFiles->property("count").toInt(), 1);
+        QTRY_VERIFY(sidebarFiles->property("currentItem").value<QQuickItem *>());
+        auto *templateRow = sidebarFiles->property("currentItem").value<QQuickItem *>();
+        auto *insertTemplate = templateRow->findChild<QObject *>("sidebarFileAction");
+        QVERIFY(insertTemplate && QMetaObject::invokeMethod(insertTemplate, "clicked"));
+        QTRY_VERIFY(backend.documentText().contains("Template for Note"));
+
+        auto *insertContents = window->findChild<QObject *>("insertTableOfContents");
+        QTRY_VERIFY(insertContents && insertContents->property("visible").toBool());
+        QVERIFY(QMetaObject::invokeMethod(insertContents, "clicked"));
+        QTRY_VERIFY(backend.documentText().contains("[Template for Note](#template-for-note)"));
     }
 
     void extractsLinksOutsideCode() {

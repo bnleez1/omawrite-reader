@@ -20,6 +20,8 @@ class Vault : public QObject {
     Q_PROPERTY(QString name READ name NOTIFY rootChanged)
     Q_PROPERTY(bool indexing READ indexing NOTIFY indexingChanged)
     Q_PROPERTY(int noteCount READ noteCount NOTIFY indexChanged)
+    Q_PROPERTY(QVariantList bookmarks READ bookmarks NOTIFY bookmarksChanged)
+    Q_PROPERTY(QVariantList recentFiles READ recentFiles NOTIFY recentFilesChanged)
     // Bumped on every new index, so QML bindings that call into the index
     // can depend on it and run again.
     Q_PROPERTY(int revision READ revision NOTIFY indexChanged)
@@ -91,6 +93,12 @@ public:
     Q_INVOKABLE QString notePathIn(const QString &folderRel, const QString &name) const;
     Q_INVOKABLE QString createNote(const QString &absolute);
     Q_INVOKABLE bool fileExists(const QString &absolute) const;
+    QVariantList bookmarks() const;
+    Q_INVOKABLE void setBookmarked(const QString &absolute, bool bookmarked);
+    QVariantList recentFiles() const;
+    Q_INVOKABLE void recordRecentFile(const QString &absolute);
+    Q_INVOKABLE QVariantList templates() const;
+    Q_INVOKABLE QString templateText(const QString &absolute, const QString &notePath) const;
     // The window's vault layout (tabs, panels, open folders), kept with the
     // app's other settings.
     Q_INVOKABLE QVariant setting(const QString &key, const QVariant &fallback = {}) const;
@@ -99,6 +107,7 @@ public:
     Q_INVOKABLE bool moveToTrash(const QString &rel);
 
     Q_INVOKABLE static QVariantList outline(const QString &text);
+    Q_INVOKABLE static QString tableOfContents(const QString &text);
     Q_INVOKABLE static QVariantList properties(const QString &text);
     Q_INVOKABLE static int readerHeadingPosition(QObject *quickTextDocument, int index,
                                                  const QString &text);
@@ -114,6 +123,8 @@ signals:
     void rootChanged();
     void indexingChanged();
     void indexChanged();
+    void bookmarksChanged();
+    void recentFilesChanged();
     void statusMessage(const QString &message);
 
 private:

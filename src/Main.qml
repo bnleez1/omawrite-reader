@@ -96,6 +96,7 @@ ApplicationWindow {
     property var history: []
     property int historyIndex: -1
     property bool navigatingHistory: false
+    property bool restoringTab: false
     property var pendingJump: null
     property var expandedFolders: []
     property var docOutline: []
@@ -117,6 +118,7 @@ ApplicationWindow {
 
     onClosing: function(close) {
         flushReaderEdits();
+        saveWorkspace();
         if (closeConfirmed || !backend.modified)
             return;
 
@@ -166,6 +168,7 @@ ApplicationWindow {
             readMode = false;
             editor.forceActiveFocus();
         }
+        saveWorkspace();
     }
 
     // Writes read mode's edits to the source document, as one undo step.
@@ -224,6 +227,7 @@ ApplicationWindow {
 
     function openNow(url) {
         rememberTabPosition();
+        restoringTab = true;
         backend.open(url);
         nextFileInNewTab = false;
         Qt.callLater(afterOpen);
@@ -276,6 +280,8 @@ ApplicationWindow {
     }
 
     function rememberTabPosition() {
+        if (restoringTab)
+            return;
         var tab = tabs[currentTab];
         if (!tab || tab.path !== currentPath || currentPath.length === 0)
             return;
@@ -286,6 +292,7 @@ ApplicationWindow {
     }
 
     function afterOpen() {
+        restoringTab = false;
         if (applyPendingJump())
             return;
         var tab = tabs[currentTab];
@@ -293,9 +300,12 @@ ApplicationWindow {
             return;
         setReadMode(tab.read === true);
         editor.cursorPosition = Math.min(tab.caret, editor.length);
-        editorFlick.scrollTo(editorFlick.clampContentY(tab.editorY));
-        readerFlick.contentY = Math.max(0, Math.min(tab.readerY,
-                                                    readerFlick.contentHeight - readerFlick.height));
+        editorFlick.scrollTo(editorFlick.clampContentY(tab.editorY || 0));
+        var targetReaderY = tab.readerY || 0;
+        Qt.callLater(function() {
+            readerFlick.contentY = Math.max(0, Math.min(targetReaderY,
+                                                        Math.max(0, readerFlick.contentHeight - readerFlick.height)));
+        });
     }
 
     function applyPendingJump() {
@@ -640,13 +650,36 @@ ApplicationWindow {
     }
 
     function saveWorkspace() {
-        if (!hasVault)
+        if (!vaultApi)
             return;
-        vaultApi.setSetting("workspace", JSON.stringify({
-            root: vaultApi.root,
-            tabs: tabs.map(function(tab) { return tab.path; }).filter(function(path) { return path.length > 0; }),
-            current: currentTab
-        }));
+        rememberTabPosition();
+        var cleanTabs = tabs.filter(function(tab) { return tab && tab.path && tab.path.length > 0; });
+        var currentPathNow = currentPath;
+        var activeIndex = 0;
+        for (var i = 0; i < cleanTabs.length; ++i) {
+            if (cleanTabs[i].path === currentPathNow) {
+                activeIndex = i;
+                break;
+            }
+        }
+        var payload = JSON.stringify({
+            root: hasVault ? vaultApi.root : "",
+            tabs: cleanTabs.map(function(tab) { return tab.path; }),
+            tabStates: cleanTabs.map(function(tab) {
+                return {
+                    path: tab.path,
+                    read: tab.read === true,
+                    caret: tab.caret || 0,
+                    editorY: tab.editorY || 0,
+                    readerY: tab.readerY || 0
+                };
+            }),
+            current: activeIndex
+        });
+        if (hasVault)
+            vaultApi.setSetting("workspace", payload);
+        else if (cleanTabs.length > 0)
+            vaultApi.setSetting("lastSession", payload);
     }
 
     function restoreWorkspace() {
@@ -657,20 +690,41 @@ ApplicationWindow {
         } catch (error) {
             expandedFolders = [];
         }
-        if (!hasVault)
-            return;
+        var key = hasVault ? "workspace" : "lastSession";
         var saved;
         try {
-            saved = JSON.parse(vaultApi.setting("workspace", "{}"));
+            saved = JSON.parse(vaultApi.setting(key, "{}"));
         } catch (error) {
             return;
         }
-        if (!saved || saved.root !== vaultApi.root || !saved.tabs)
+        if (!saved || !saved.tabs)
             return;
+        if (hasVault && saved.root !== vaultApi.root)
+            return;
+        var stateByPath = {};
+        if (saved.tabStates && saved.tabStates.length) {
+            for (var i = 0; i < saved.tabStates.length; ++i) {
+                var st = saved.tabStates[i];
+                if (st && st.path)
+                    stateByPath[st.path] = st;
+            }
+        }
         var paths = saved.tabs.filter(function(path) { return vaultApi.fileExists(path); });
         if (paths.length === 0)
             return;
-        tabs = paths.map(function(path) { return { path: path }; });
+        tabs = paths.map(function(path) {
+            var st = stateByPath[path];
+            if (st) {
+                return {
+                    path: path,
+                    read: st.read === true,
+                    caret: st.caret || 0,
+                    editorY: st.editorY || 0,
+                    readerY: st.readerY || 0
+                };
+            }
+            return { path: path };
+        });
         currentTab = Math.max(0, Math.min(saved.current || 0, tabs.length - 1));
         if (!(typeof launchedWithFile !== "undefined" && launchedWithFile))
             openPath(tabs[currentTab].path, false);
@@ -2010,6 +2064,7 @@ ApplicationWindow {
 
                 Component.onCompleted: {
                     backend.attachDocument(textDocument);
+                    win.restoreWorkspace();
                     forceActiveFocus();
                 }
             }
@@ -2676,10 +2731,10 @@ ApplicationWindow {
         width = geometry.width;
         height = geometry.height;
         if (geometry.maximized) showMaximized();
-        restoreWorkspace();
     }
 
     Component.onDestruction: {
+        saveWorkspace();
         if (lastWindowVisibility !== Window.FullScreen)
             backend.saveWindowGeometry(x, y, width, height, lastWindowVisibility === Window.Maximized);
     }

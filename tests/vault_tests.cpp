@@ -697,6 +697,63 @@ private slots:
         QVERIFY2(saved.contains("Gamma.md"), qPrintable(saved));
     }
 
+    void restoresOpenTabsAndModeAcrossRestart() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString first = dir.filePath(QStringLiteral("First.md"));
+        const QString second = dir.filePath(QStringLiteral("Second.md"));
+        auto writeNote = [](const QString &path, const QByteArray &text) {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QCOMPARE(f.write(text), qint64(text.size()));
+        };
+        writeNote(first, "# First\n\nBody one.\n");
+        writeNote(second, "# Second\n\nBody two.\n");
+
+        {
+            Backend backend;
+            Vault vault;
+            vault.setRoot(dir.path());
+            QQmlEngine engine;
+            engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+            engine.rootContext()->setContextProperty(QStringLiteral("vault"), &vault);
+            QQmlComponent component(&engine, QUrl::fromLocalFile(QFINDTESTDATA("../src/Main.qml")));
+            QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+            QScopedPointer<QObject> root(component.create());
+            QVERIFY(root);
+
+            QVERIFY(QMetaObject::invokeMethod(root.data(), "openPath",
+                                              Q_ARG(QVariant, first), Q_ARG(QVariant, false),
+                                              Q_ARG(QVariant, QVariant())));
+            QTRY_COMPARE(root->property("currentPath").toString(), first);
+            QVERIFY(QMetaObject::invokeMethod(root.data(), "openPath",
+                                              Q_ARG(QVariant, second), Q_ARG(QVariant, true),
+                                              Q_ARG(QVariant, QVariant())));
+            QTRY_COMPARE(root->property("currentPath").toString(), second);
+            QVERIFY(QMetaObject::invokeMethod(root.data(), "setReadMode",
+                                              Q_ARG(QVariant, false)));
+            QVERIFY(QMetaObject::invokeMethod(root.data(), "saveWorkspace"));
+        }
+
+        // A fresh window restores both tabs, the active tab (Second.md), and edit mode.
+        {
+            Backend backend;
+            Vault vault;
+            vault.setRoot(dir.path());
+            QQmlEngine engine;
+            engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+            engine.rootContext()->setContextProperty(QStringLiteral("vault"), &vault);
+            QQmlComponent component(&engine, QUrl::fromLocalFile(QFINDTESTDATA("../src/Main.qml")));
+            QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+            QScopedPointer<QObject> root(component.create());
+            QVERIFY(root);
+
+            QTRY_COMPARE(root->property("currentPath").toString(), second);
+            QCOMPARE(root->property("tabs").toList().size(), 2);
+            QTRY_COMPARE(root->property("readMode").toBool(), false);
+        }
+    }
+
 private:
     QTemporaryDir m_settings;
 };

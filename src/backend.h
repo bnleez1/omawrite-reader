@@ -104,6 +104,8 @@ public:
     // edited there; its edits come back to the source as plain Markdown.
     Q_INVOKABLE QString readingHtml(const QString &linkColor) const;
     Q_INVOKABLE QVariantList videoEmbeds() const;
+    Q_INVOKABLE QVariantList layoutVideoEmbeds(QQuickTextDocument *reading,
+                                               const QVariantList &heights) const;
     Q_INVOKABLE QString markdownFromReading(QQuickTextDocument *reading) const;
     static QString renderReadingHtml(const QString &markdown, const QString &linkColor);
     static QString readingMarkdown(const QTextDocument &reading);

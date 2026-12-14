@@ -2,6 +2,7 @@
 #include "vault.h"
 #include "videoembed.h"
 
+#include <QAbstractTextDocumentLayout>
 #include <QClipboard>
 #include <QtConcurrent/QtConcurrentRun>
 #include <QColor>
@@ -664,6 +665,63 @@ QString Backend::renderReadingHtml(const QString &markdown, const QString &linkC
 
 QVariantList Backend::videoEmbeds() const {
     return VideoEmbed::extractFromMarkdown(currentDocumentText());
+}
+
+QVariantList Backend::layoutVideoEmbeds(QQuickTextDocument *reading,
+                                        const QVariantList &heights) const {
+    QVariantList positions;
+    if (!reading || !reading->textDocument() || heights.isEmpty())
+        return positions;
+
+    QTextDocument *doc = reading->textDocument();
+    auto *layout = doc->documentLayout();
+    if (!layout)
+        return positions;
+
+    auto blockEmbedIndex = [](const QTextBlock &block) -> int {
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const QString href = it.fragment().charFormat().anchorHref();
+            if (href.startsWith(QLatin1String("videoembed:"))) {
+                bool ok = false;
+                const int idx = href.mid(11).toInt(&ok);
+                if (ok && idx >= 0)
+                    return idx;
+            }
+        }
+        return -1;
+    };
+
+    // Reserve exact vertical space below each inline embed anchor block so the
+    // QML video card sits right where the URL/iframe appears in the Markdown.
+    for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
+        const int idx = blockEmbedIndex(block);
+        if (idx < 0 || idx >= heights.size())
+            continue;
+        const qreal targetHeight = heights.at(idx).toReal();
+        QTextBlockFormat fmt = block.blockFormat();
+        const qreal oldMargin = fmt.bottomMargin();
+        const qreal rectHeight = layout->blockBoundingRect(block).height();
+        const qreal contentHeight = qMax<qreal>(0.0, rectHeight - oldMargin);
+        const qreal desiredMargin = qMax<qreal>(0.0, targetHeight - contentHeight + 12.0);
+        if (qAbs(oldMargin - desiredMargin) > 0.5) {
+            fmt.setBottomMargin(desiredMargin);
+            QTextCursor cursor(block);
+            cursor.setBlockFormat(fmt);
+        }
+    }
+
+    // Re-read final Y coordinates after all margins have settled.
+    positions.resize(heights.size());
+    for (int i = 0; i < positions.size(); ++i)
+        positions[i] = -1.0;
+
+    for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
+        const int idx = blockEmbedIndex(block);
+        if (idx >= 0 && idx < positions.size() && positions.at(idx).toReal() < 0.0)
+            positions[idx] = layout->blockBoundingRect(block).top();
+    }
+
+    return positions;
 }
 
 QString Backend::readingMarkdown(const QTextDocument &reading) {

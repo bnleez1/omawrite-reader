@@ -2,11 +2,12 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-Column {
+Item {
     id: root
     objectName: "videoEmbeds"
 
     property var embeds: []
+    property var cardYs: []
     property bool active: false
     property bool webEngineReady: false
     property color panelColor: "#181818"
@@ -18,6 +19,26 @@ Column {
 
     signal openExternal(string url)
     signal fullscreenChanged(bool fullscreen)
+    signal layoutRequested()
+
+    function headerHeight() {
+        return Math.round(36 * textScale);
+    }
+
+    function playerHeight() {
+        return Math.max(200, Math.round(width * 9 / 16));
+    }
+
+    function cardHeights() {
+        var result = [];
+        var count = embeds ? embeds.length : 0;
+        for (var i = 0; i < count; ++i) {
+            var card = i < repeater.count ? repeater.itemAt(i) : null;
+            var expanded = card ? card.expanded : true;
+            result.push(headerHeight() + (expanded ? playerHeight() : 0));
+        }
+        return result;
+    }
 
     function focusEmbed(index) {
         if (index < 0 || index >= repeater.count)
@@ -25,12 +46,16 @@ Column {
         var card = repeater.itemAt(index);
         if (!card)
             return 0;
-        card.expanded = true;
+        if (!card.expanded) {
+            card.expanded = true;
+            layoutRequested();
+        }
         return card.y;
     }
 
     visible: active && embeds && embeds.length > 0
-    spacing: Math.round(16 * textScale)
+    onWidthChanged: if (visible) layoutRequested()
+    onTextScaleChanged: if (visible) layoutRequested()
 
     Repeater {
         id: repeater
@@ -40,6 +65,7 @@ Column {
             id: card
             property bool expanded: true
             readonly property var itemData: modelData
+            readonly property real anchorY: index < root.cardYs.length ? Number(root.cardYs[index]) : -1
             readonly property string displayTitle: {
                 var t = itemData.title ? String(itemData.title).trim() : "";
                 var p = itemData.provider ? String(itemData.provider).trim() : "";
@@ -48,13 +74,18 @@ Column {
                 return t.length > 0 ? t : p;
             }
 
+            x: 0
+            y: anchorY >= 0 ? Math.round(anchorY) : 0
+            visible: anchorY >= 0
             width: root.width
-            height: cardColumn.implicitHeight
+            height: root.headerHeight() + (expanded ? root.playerHeight() : 0)
             radius: Math.round(6 * root.textScale)
             color: root.panelColor
             border.width: 1
             border.color: root.borderColor
             clip: true
+
+            onExpandedChanged: root.layoutRequested()
 
             Column {
                 id: cardColumn
@@ -62,7 +93,7 @@ Column {
 
                 Item {
                     width: parent.width
-                    height: Math.round(36 * root.textScale)
+                    height: root.headerHeight()
 
                     RowLayout {
                         anchors.fill: parent
@@ -118,14 +149,14 @@ Column {
 
                 Item {
                     width: parent.width
-                    height: card.expanded ? Math.max(200, Math.round(width * 9 / 16)) : 0
+                    height: card.expanded ? root.playerHeight() : 0
                     visible: card.expanded
                     clip: true
 
                     Loader {
                         id: frameLoader
                         anchors.fill: parent
-                        active: root.active && card.expanded && root.webEngineReady
+                        active: root.active && card.visible && card.expanded && root.webEngineReady
                         source: active ? "VideoWebFrame.qml" : ""
                         onLoaded: {
                             item.embedUrl = card.itemData.embedUrl;

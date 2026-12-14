@@ -414,5 +414,39 @@ QString VideoEmbed::replaceInReadingHtml(const QString &html, const QVariantList
         last = m.capturedEnd();
     }
     replaced += out.mid(last);
+    out = replaced;
+
+    // Replace standalone bare video URL paragraphs (whether autolinked in whole,
+    // in part, or left as plain text by md4c) so inline embeds anchor in place.
+    static const QRegularExpression paraRe(
+        QStringLiteral("<p>(.*?)</p>"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    static const QRegularExpression tagRe(QStringLiteral("<[^>]+>"));
+    replaced.clear();
+    last = 0;
+    for (auto it = paraRe.globalMatch(out); it.hasNext();) {
+        const QRegularExpressionMatch m = it.next();
+        QString plain = m.captured(1);
+        plain.remove(tagRe);
+        plain = decodeHtmlEntities(plain).trimmed();
+        replaced += out.mid(last, m.capturedStart() - last);
+        if (plain.startsWith(QLatin1String("http://"))
+            || plain.startsWith(QLatin1String("https://"))) {
+            if (!plain.contains(QLatin1Char(' ')) && !plain.contains(QLatin1Char('\n'))) {
+                if (auto info = resolve(plain, QString(), false)) {
+                    const int idx = findEmbedIndex(embeds, info->embedUrl);
+                    if (idx >= 0) {
+                        replaced += QStringLiteral("<p>%1</p>")
+                                        .arg(buildBadgeHtml(idx, embeds.at(idx).toMap()));
+                        last = m.capturedEnd();
+                        continue;
+                    }
+                }
+            }
+        }
+        replaced += m.captured(0);
+        last = m.capturedEnd();
+    }
+    replaced += out.mid(last);
     return replaced;
 }

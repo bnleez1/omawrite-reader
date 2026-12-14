@@ -126,11 +126,26 @@ ApplicationWindow {
             unsavedChangesDialog.open();
     }
 
+    function updateVideoEmbedLayout() {
+        if (!readMode || !docVideoEmbeds || docVideoEmbeds.length === 0) {
+            if (typeof videoEmbeds !== "undefined" && videoEmbeds)
+                videoEmbeds.cardYs = [];
+            return;
+        }
+        if (typeof videoEmbeds === "undefined" || !videoEmbeds)
+            return;
+        var prevLoading = readerLoading;
+        readerLoading = true;
+        videoEmbeds.cardYs = backend.layoutVideoEmbeds(reader.textDocument, videoEmbeds.cardHeights());
+        readerLoading = prevLoading;
+    }
+
     function renderReader() {
         readerLoading = true;
         docVideoEmbeds = backend.videoEmbeds();
         reader.text = backend.readingHtml(String(backend.themeAccent));
         readerLoading = false;
+        Qt.callLater(updateVideoEmbedLayout);
     }
 
     function setReadMode(on) {
@@ -2035,36 +2050,14 @@ ApplicationWindow {
 
             readonly property int readerTopY: Math.max(0, Math.max(42, Math.round(win.height * 0.05)) - win.footerHeight)
 
-            VideoEmbeds {
-                id: videoEmbeds
-                x: Math.round((readerFlick.width - width) / 2)
-                y: readerFlick.readerTopY
-                width: win.editorWidth
-                embeds: win.docVideoEmbeds
-                active: win.readMode && !pdfViewer.visible
-                webEngineReady: typeof webEngineAvailable !== "undefined" && webEngineAvailable
-                panelColor: win.panelColor
-                textColor: win.textColor
-                mutedColor: win.mutedColor
-                accentColor: backend.themeAccent
-                borderColor: Qt.rgba(win.textColor.r, win.textColor.g, win.textColor.b, 0.14)
-                textScale: win.textScale
-                onOpenExternal: function(url) { Qt.openUrlExternally(url); }
-                onFullscreenChanged: function(fs) {
-                    if (fs)
-                        win.showFullScreen();
-                    else if (win.visibility === Window.FullScreen)
-                        win.showNormal();
-                }
-            }
-
             TextEdit {
                 id: reader
                 objectName: "readerView"
                 x: Math.round((readerFlick.width - width) / 2)
-                y: readerFlick.readerTopY + (videoEmbeds.visible ? videoEmbeds.height + win.scaledSize(24) : 0)
+                y: readerFlick.readerTopY
                 width: win.editorWidth
                 height: Math.max(readerFlick.height - y - 96, implicitHeight + 20)
+                onWidthChanged: if (win.readMode && win.docVideoEmbeds.length > 0) Qt.callLater(win.updateVideoEmbedLayout)
                 textFormat: TextEdit.RichText
                 wrapMode: TextEdit.Wrap
                 // Until the first edit is allowed, keys that would change the
@@ -2128,6 +2121,32 @@ ApplicationWindow {
                     acceptedButtons: Qt.NoButton
                     cursorShape: reader.hoveredLink.length > 0 && reader.readOnly
                         ? Qt.PointingHandCursor : (reader.readOnly ? Qt.ArrowCursor : Qt.IBeamCursor)
+                }
+            }
+
+            VideoEmbeds {
+                id: videoEmbeds
+                x: reader.x
+                y: reader.y
+                z: 2
+                width: reader.width
+                height: reader.height
+                embeds: win.docVideoEmbeds
+                active: win.readMode && !pdfViewer.visible
+                webEngineReady: typeof webEngineAvailable !== "undefined" && webEngineAvailable
+                panelColor: win.panelColor
+                textColor: win.textColor
+                mutedColor: win.mutedColor
+                accentColor: backend.themeAccent
+                borderColor: Qt.rgba(win.textColor.r, win.textColor.g, win.textColor.b, 0.14)
+                textScale: win.textScale
+                onLayoutRequested: Qt.callLater(win.updateVideoEmbedLayout)
+                onOpenExternal: function(url) { Qt.openUrlExternally(url); }
+                onFullscreenChanged: function(fs) {
+                    if (fs)
+                        win.showFullScreen();
+                    else if (win.visibility === Window.FullScreen)
+                        win.showNormal();
                 }
             }
         }

@@ -4773,9 +4773,24 @@ private slots:
         const QString html = Backend::renderReadingHtml(md, QStringLiteral("#428bca"));
         QVERIFY(html.contains(QStringLiteral("href=\"videoembed:0\"")));
         QVERIFY(html.contains(QStringLiteral("MEAL Plan (YouTube)")));
+        QVERIFY(html.contains(QStringLiteral("href=\"videoembed:1\"")));
+        QVERIFY(html.contains(QStringLiteral("href=\"videoembed:2\"")));
         QVERIFY(html.contains(QStringLiteral("href=\"videoembed:3\"")));
         QVERIFY(!html.contains(QStringLiteral("loom.com/share/abc123def")));
         QVERIFY(!html.contains(QStringLiteral("href=\"videoembed:4\"")));
+
+        // Verify inline positioning: video embed sits below the first heading.
+        Backend backend;
+        QQuickTextDocument *reading = attachTextEdit(&backend);
+        QVERIFY(reading);
+        reading->textDocument()->setTextWidth(640);
+        reading->textDocument()->setHtml(html);
+        const QVariantList ys = backend.layoutVideoEmbeds(reading, {360, 360, 360, 360});
+        QCOMPARE(ys.size(), 4);
+        QVERIFY(ys.at(0).toReal() > 0.0);
+        QVERIFY(ys.at(1).toReal() > ys.at(0).toReal() + 300.0);
+        QVERIFY(ys.at(2).toReal() > ys.at(1).toReal() + 300.0);
+        QVERIFY(ys.at(3).toReal() > ys.at(2).toReal() + 300.0);
     }
 
 private:

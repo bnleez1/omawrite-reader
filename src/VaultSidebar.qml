@@ -37,6 +37,62 @@ Rectangle {
     readonly property int rowHeight: ui.scaledSize(26)
     readonly property int smallText: ui.scaledSize(11)
     readonly property int bodyText: ui.scaledSize(13)
+    readonly property var defaultTabOrder: ["files", "search", "bookmarks", "recent", "templates"]
+    property var tabOrder: loadTabOrder()
+
+    function loadTabOrder() {
+        var defaults = ["files", "search", "bookmarks", "recent", "templates"];
+        if (!vaultApi)
+            return defaults;
+        try {
+            var parsed = JSON.parse(String(vaultApi.setting("leftTabOrder", "[]")));
+            if (!Array.isArray(parsed) || parsed.length === 0)
+                return defaults;
+            var cleaned = [];
+            for (var i = 0; i < parsed.length; ++i) {
+                var id = String(parsed[i]);
+                if (defaults.indexOf(id) >= 0 && cleaned.indexOf(id) < 0)
+                    cleaned.push(id);
+            }
+            for (var j = 0; j < defaults.length; ++j) {
+                if (cleaned.indexOf(defaults[j]) < 0)
+                    cleaned.push(defaults[j]);
+            }
+            return cleaned;
+        } catch (error) {
+            return defaults;
+        }
+    }
+
+    function moveTab(tabId, targetIndex) {
+        if (targetIndex < 0 || targetIndex >= tabOrder.length)
+            return;
+        var next = tabOrder.slice();
+        var fromIdx = next.indexOf(tabId);
+        if (fromIdx < 0 || fromIdx === targetIndex)
+            return;
+        next.splice(fromIdx, 1);
+        next.splice(targetIndex, 0, tabId);
+        tabOrder = next;
+        if (vaultApi)
+            vaultApi.setSetting("leftTabOrder", JSON.stringify(next));
+    }
+
+    function tabIcon(id) {
+        if (id === "files") return "files";
+        if (id === "search") return "search";
+        if (id === "bookmarks") return "bookmark";
+        if (id === "recent") return "recent";
+        return "template";
+    }
+
+    function tabLabel(id) {
+        if (id === "files") return qsTr("Files");
+        if (id === "search") return qsTr("Search Vault");
+        if (id === "bookmarks") return qsTr("Bookmarks");
+        if (id === "recent") return qsTr("Recent Files");
+        return qsTr("Templates");
+    }
 
     function refreshRows() {
         var y = tree.contentY;
@@ -101,7 +157,10 @@ Rectangle {
 
     onExpandedChanged: refreshRows()
     onHasVaultChanged: refreshRows()
-    Component.onCompleted: refreshRows()
+    Component.onCompleted: {
+        tabOrder = loadTabOrder();
+        refreshRows();
+    }
 
     Connections {
         target: side.vaultApi
@@ -119,6 +178,7 @@ Rectangle {
         spacing: ui.scaledSize(6)
 
         RowLayout {
+            id: leftToolbar
             Layout.fillWidth: true
             Layout.leftMargin: ui.scaledSize(14)
             Layout.rightMargin: ui.scaledSize(14)
@@ -127,60 +187,119 @@ Rectangle {
                 Math.floor((width - 8 * ui.scaledSize(15)) / 8)))
             visible: side.hasVault
 
-            FooterIconButton {
-                objectName: "filesTab"
-                iconName: "files"
-                size: ui.scaledSize(15)
-                iconColor: side.mode === "files" ? ui.textColor : ui.mutedColor
-                tooltip: qsTr("Files")
-                tooltipColor: ui.pageColor
-                tooltipTextColor: ui.textColor
-                onClicked: side.mode = "files"
-            }
-            FooterIconButton {
-                objectName: "searchTab"
-                iconName: "search"
-                size: ui.scaledSize(15)
-                iconColor: side.mode === "search" ? ui.textColor : ui.mutedColor
-                tooltip: qsTr("Search Vault")
-                tooltipColor: ui.pageColor
-                tooltipTextColor: ui.textColor
-                onClicked: side.showSearch()
-            }
-            FooterIconButton {
-                objectName: "bookmarksTab"
-                iconName: "bookmark"
-                size: ui.scaledSize(15)
-                iconColor: side.mode === "bookmarks" ? ui.textColor : ui.mutedColor
-                tooltip: qsTr("Bookmarks")
-                tooltipColor: ui.pageColor
-                tooltipTextColor: ui.textColor
-                activeFocusOnTab: true
-                Accessible.role: Accessible.Button
-                Accessible.name: tooltip
-                onClicked: side.mode = "bookmarks"
-                Keys.onReturnPressed: clicked()
-                Keys.onSpacePressed: clicked()
-            }
-            FooterIconButton {
-                objectName: "recentFilesTab"
-                iconName: "recent"
-                size: ui.scaledSize(15)
-                iconColor: side.mode === "recent" ? ui.textColor : ui.mutedColor
-                tooltip: qsTr("Recent Files")
-                tooltipColor: ui.pageColor
-                tooltipTextColor: ui.textColor
-                onClicked: side.mode = "recent"
-            }
-            FooterIconButton {
-                objectName: "templatesTab"
-                iconName: "template"
-                size: ui.scaledSize(15)
-                iconColor: side.mode === "templates" ? ui.textColor : ui.mutedColor
-                tooltip: qsTr("Templates")
-                tooltipColor: ui.pageColor
-                tooltipTextColor: ui.textColor
-                onClicked: side.mode = "templates"
+            Item {
+                id: leftTabBar
+                objectName: "leftSidebarTabs"
+                readonly property int iconSize: ui.scaledSize(15)
+                readonly property real stride: iconSize + leftToolbar.spacing
+                property string draggingId: ""
+                property real dragX: 0
+
+                Layout.preferredWidth: iconSize + Math.max(0, side.tabOrder.length - 1) * stride
+                Layout.preferredHeight: ui.scaledSize(22)
+
+                component LeftSidebarTab: Item {
+                    id: tabSlot
+                    required property string tabId
+                    readonly property int tabIndex: side.tabOrder.indexOf(tabId)
+                    readonly property bool isDragging: leftTabBar.draggingId === tabId
+
+                    visible: tabIndex >= 0
+                    width: leftTabBar.iconSize
+                    height: leftTabBar.height
+                    z: isDragging ? 10 : 1
+                    x: isDragging ? leftTabBar.dragX : Math.max(0, tabIndex) * leftTabBar.stride
+
+                    activeFocusOnTab: true
+                    Accessible.role: Accessible.Button
+                    Accessible.name: side.tabLabel(tabId)
+
+                    signal clicked()
+                    onClicked: {
+                        if (tabId === "search")
+                            side.showSearch();
+                        else
+                            side.mode = tabId;
+                    }
+                    Keys.onReturnPressed: clicked()
+                    Keys.onSpacePressed: clicked()
+
+                    Behavior on x {
+                        enabled: !tabSlot.isDragging
+                        NumberAnimation { duration: 110; easing.type: Easing.OutCubic }
+                    }
+
+                    FooterIconButton {
+                        anchors.centerIn: parent
+                        interactive: false
+                        hovered: tabMouse.containsMouse && !tabSlot.isDragging
+                        iconName: side.tabIcon(tabSlot.tabId)
+                        size: leftTabBar.iconSize
+                        iconColor: side.mode === tabSlot.tabId || tabSlot.isDragging
+                            ? ui.textColor : ui.mutedColor
+                        tooltip: side.tabLabel(tabSlot.tabId)
+                        tooltipColor: ui.pageColor
+                        tooltipTextColor: ui.textColor
+                    }
+
+                    MouseArea {
+                        id: tabMouse
+                        anchors.centerIn: parent
+                        width: leftTabBar.iconSize * 1.75
+                        height: leftTabBar.height
+                        hoverEnabled: true
+                        cursorShape: tabSlot.isDragging ? Qt.ClosedHandCursor : Qt.PointingHandCursor
+
+                        property real pressX: 0
+                        property real startSlotX: 0
+                        property bool dragged: false
+
+                        onPressed: function(mouse) {
+                            pressX = mapToItem(leftTabBar, mouse.x, 0).x;
+                            startSlotX = tabSlot.x;
+                            dragged = false;
+                        }
+
+                        onPositionChanged: function(mouse) {
+                            if (!pressed)
+                                return;
+                            var delta = mapToItem(leftTabBar, mouse.x, 0).x - pressX;
+                            if (!dragged && Math.abs(delta) > 4) {
+                                dragged = true;
+                                leftTabBar.draggingId = tabSlot.tabId;
+                            }
+                            if (dragged) {
+                                var maxX = Math.max(0, (side.tabOrder.length - 1) * leftTabBar.stride);
+                                leftTabBar.dragX = Math.max(0, Math.min(maxX, startSlotX + delta));
+                                var target = leftTabBar.stride > 0
+                                    ? Math.max(0, Math.min(side.tabOrder.length - 1,
+                                        Math.round(leftTabBar.dragX / leftTabBar.stride)))
+                                    : 0;
+                                if (target !== tabSlot.tabIndex)
+                                    side.moveTab(tabSlot.tabId, target);
+                            }
+                        }
+
+                        onReleased: {
+                            var wasDragged = dragged;
+                            dragged = false;
+                            leftTabBar.draggingId = "";
+                            if (!wasDragged)
+                                tabSlot.clicked();
+                        }
+
+                        onCanceled: {
+                            dragged = false;
+                            leftTabBar.draggingId = "";
+                        }
+                    }
+                }
+
+                LeftSidebarTab { tabId: "files"; objectName: "filesTab" }
+                LeftSidebarTab { tabId: "search"; objectName: "searchTab" }
+                LeftSidebarTab { tabId: "bookmarks"; objectName: "bookmarksTab" }
+                LeftSidebarTab { tabId: "recent"; objectName: "recentFilesTab" }
+                LeftSidebarTab { tabId: "templates"; objectName: "templatesTab" }
             }
             Item { Layout.fillWidth: true; height: 1 }
             FooterIconButton {

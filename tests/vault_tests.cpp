@@ -346,6 +346,16 @@ private slots:
         const QString savedOrder = vault.setting("rightTabOrder").toString();
         QVERIFY2(savedOrder.startsWith("[\"tasks\","), qPrintable(savedOrder));
 
+        // Left-sidebar tabs can also be reordered and their order is persisted.
+        auto *leftTabs = window->findChild<QQuickItem *>("leftSidebarTabs");
+        QVERIFY(leftTabs);
+        auto *vaultSide = leftTabs->parentItem()->parentItem()->parentItem();
+        QVERIFY(vaultSide && QMetaObject::invokeMethod(vaultSide, "moveTab",
+                                                       Q_ARG(QVariant, QString("templates")),
+                                                       Q_ARG(QVariant, 0)));
+        const QString savedLeftOrder = vault.setting("leftTabOrder").toString();
+        QVERIFY2(savedLeftOrder.startsWith("[\"templates\","), qPrintable(savedLeftOrder));
+
         const QString shots = qEnvironmentVariable("VAULT_TEST_SHOTS");
         if (!shots.isEmpty()) {
             QTest::qWait(200);

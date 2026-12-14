@@ -995,6 +995,68 @@ QVariantList Vault::templates() const {
     return rows;
 }
 
+namespace {
+QString formatMomentDateTime(const QDateTime &dt, const QString &momentFormat) {
+    if (momentFormat.isEmpty())
+        return dt.date().toString(Qt::ISODate);
+    QString qtFmt;
+    qtFmt.reserve(momentFormat.size());
+    for (qsizetype i = 0; i < momentFormat.size();) {
+        const QStringView rest = QStringView(momentFormat).mid(i);
+        if (rest.startsWith(QLatin1String("YYYY"))) {
+            qtFmt += QLatin1String("yyyy");
+            i += 4;
+        } else if (rest.startsWith(QLatin1String("YY"))) {
+            qtFmt += QLatin1String("yy");
+            i += 2;
+        } else if (rest.startsWith(QLatin1String("MMMM"))) {
+            qtFmt += QLatin1String("MMMM");
+            i += 4;
+        } else if (rest.startsWith(QLatin1String("MMM"))) {
+            qtFmt += QLatin1String("MMM");
+            i += 3;
+        } else if (rest.startsWith(QLatin1String("MM"))) {
+            qtFmt += QLatin1String("MM");
+            i += 2;
+        } else if (rest.startsWith(QLatin1String("dddd"))) {
+            qtFmt += QLatin1String("dddd");
+            i += 4;
+        } else if (rest.startsWith(QLatin1String("ddd"))) {
+            qtFmt += QLatin1String("ddd");
+            i += 3;
+        } else if (rest.startsWith(QLatin1String("DD"))) {
+            qtFmt += QLatin1String("dd");
+            i += 2;
+        } else if (rest.startsWith(QLatin1String("D"))) {
+            qtFmt += QLatin1String("d");
+            i += 1;
+        } else if (rest.startsWith(QLatin1String("HH"))) {
+            qtFmt += QLatin1String("HH");
+            i += 2;
+        } else if (rest.startsWith(QLatin1String("hh"))) {
+            qtFmt += QLatin1String("hh");
+            i += 2;
+        } else if (rest.startsWith(QLatin1String("mm"))) {
+            qtFmt += QLatin1String("mm");
+            i += 2;
+        } else if (rest.startsWith(QLatin1String("ss"))) {
+            qtFmt += QLatin1String("ss");
+            i += 2;
+        } else if (rest.startsWith(QLatin1String("A"))) {
+            qtFmt += QLatin1String("AP");
+            i += 1;
+        } else if (rest.startsWith(QLatin1String("a"))) {
+            qtFmt += QLatin1String("ap");
+            i += 1;
+        } else {
+            qtFmt += momentFormat.at(i);
+            ++i;
+        }
+    }
+    return dt.toString(qtFmt);
+}
+} // namespace
+
 QString Vault::templateText(const QString &absolute, const QString &notePath) const {
     const QVariantList available = templates();
     const auto selected = std::find_if(available.cbegin(), available.cend(), [&absolute](const QVariant &entry) {
@@ -1005,24 +1067,56 @@ QString Vault::templateText(const QString &absolute, const QString &notePath) co
 
     const QDateTime now = QDateTime::currentDateTime();
     const QString title = notePath.isEmpty() ? tr("Untitled") : QFileInfo(notePath).completeBaseName();
-    const QString source = readText(absolute);
-    static const QRegularExpression token(QStringLiteral(R"(\{\{\s*(title|date|time)\s*\}\})"));
-    QString result;
-    qsizetype offset = 0;
-    auto matches = token.globalMatch(source);
-    while (matches.hasNext()) {
-        const auto match = matches.next();
-        result += source.mid(offset, match.capturedStart() - offset);
-        const QString key = match.captured(1);
-        if (key == QLatin1String("title"))
-            result += title;
-        else if (key == QLatin1String("date"))
-            result += now.date().toString(Qt::ISODate);
-        else
-            result += now.time().toString(QStringLiteral("HH:mm"));
-        offset = match.capturedEnd();
+    QString text = readText(absolute);
+
+    // Core Obsidian template tokens: {{title}}, {{date}}, {{time}}, {{date:FMT}}, {{time:FMT}}
+    static const QRegularExpression braceToken(
+        QStringLiteral(R"(\{\{\s*(title|date|time)(?::([^}]+))?\s*\}\})"));
+    {
+        QString out;
+        qsizetype offset = 0;
+        auto matches = braceToken.globalMatch(text);
+        while (matches.hasNext()) {
+            const auto match = matches.next();
+            out += text.mid(offset, match.capturedStart() - offset);
+            const QString key = match.captured(1);
+            const QString fmt = match.captured(2).trimmed();
+            if (key == QLatin1String("title"))
+                out += title;
+            else if (key == QLatin1String("date"))
+                out += fmt.isEmpty() ? now.date().toString(Qt::ISODate)
+                                     : formatMomentDateTime(now, fmt);
+            else
+                out += fmt.isEmpty() ? now.time().toString(QStringLiteral("HH:mm"))
+                                     : formatMomentDateTime(now, fmt);
+            offset = match.capturedEnd();
+        }
+        text = out + text.mid(offset);
     }
-    return result + source.mid(offset);
+
+    // Templater tokens: <% tp.date.now("FMT") %>, <% tp.file.title %>,
+    // <% tp.file.creation_date("FMT") %>, <% tp.file.last_modified_date("FMT") %>
+    static const QRegularExpression tpToken(
+        QStringLiteral(R"(<%-?\s*tp\.(date\.now|file\.title|file\.creation_date|file\.last_modified_date)(?:\(\s*(?:["']([^"']*)["'])?\s*\))?\s*-?%>)"));
+    {
+        QString out;
+        qsizetype offset = 0;
+        auto matches = tpToken.globalMatch(text);
+        while (matches.hasNext()) {
+            const auto match = matches.next();
+            out += text.mid(offset, match.capturedStart() - offset);
+            const QString fn = match.captured(1);
+            const QString fmt = match.captured(2).trimmed();
+            if (fn == QLatin1String("file.title"))
+                out += title;
+            else
+                out += formatMomentDateTime(now, fmt);
+            offset = match.capturedEnd();
+        }
+        text = out + text.mid(offset);
+    }
+
+    return text;
 }
 
 QVariantList Vault::tasks(bool completed) const {

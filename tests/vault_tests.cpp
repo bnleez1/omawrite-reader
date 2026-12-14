@@ -140,6 +140,22 @@ private slots:
         QVERIFY(rendered.startsWith("# Note\n" + QDate::currentDate().toString(Qt::ISODate) + " "));
         QVERIFY(rendered.endsWith("\n{{unknown}}"));
         QVERIFY(vault.templateText(note, note).isEmpty());
+
+        const QString perm = dir.filePath("Templates/Permanent.md");
+        write(perm, "---\nid: <% tp.date.now(\"YYYYMMDDHHmm\") %>\n"
+                    "created: <% tp.date.now('YYYY-MM-DD') %>\n"
+                    "alt_id: {{date:YYYYMMDDHHmm}}\n"
+                    "title: <% tp.file.title %>\n---\n");
+        vault.rescan();
+        QTRY_COMPARE(names(vault.templates()).size(), 2);
+        const QString renderedPerm = vault.templateText(perm, note);
+        const QRegularExpression idRe(QStringLiteral("id: \\d{12}\n"));
+        QVERIFY2(idRe.match(renderedPerm).hasMatch(), qPrintable(renderedPerm));
+        QVERIFY2(renderedPerm.contains("created: " + QDate::currentDate().toString(Qt::ISODate)),
+                 qPrintable(renderedPerm));
+        const QRegularExpression altIdRe(QStringLiteral("alt_id: \\d{12}\n"));
+        QVERIFY2(altIdRe.match(renderedPerm).hasMatch(), qPrintable(renderedPerm));
+        QVERIFY2(renderedPerm.contains("title: Note\n"), qPrintable(renderedPerm));
     }
 
     void opensPdfAndKeepsTheMarkdownDocument() {

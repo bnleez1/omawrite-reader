@@ -404,7 +404,10 @@ QString VideoEmbed::replaceInReadingHtml(const QString &html, const QVariantList
         if (auto info = resolve(src, alt, false)) {
             const int idx = findEmbedIndex(embeds, info->embedUrl);
             if (idx >= 0) {
-                replaced += buildBadgeHtml(idx, embeds.at(idx).toMap());
+                // Force the video badge into its own block so adjacent lines with
+                // no blank line between them sit cleanly below the video card.
+                replaced += QStringLiteral("</p><p>%1</p><p>")
+                                .arg(buildBadgeHtml(idx, embeds.at(idx).toMap()));
             } else {
                 replaced += m.captured(0);
             }
@@ -414,6 +417,9 @@ QString VideoEmbed::replaceInReadingHtml(const QString &html, const QVariantList
         last = m.capturedEnd();
     }
     replaced += out.mid(last);
+    static const QRegularExpression emptyParaRe(QStringLiteral("<p>\\s*</p>"),
+                                                QRegularExpression::CaseInsensitiveOption);
+    replaced.remove(emptyParaRe);
     out = replaced;
 
     // Replace standalone bare video URL paragraphs (whether autolinked in whole,

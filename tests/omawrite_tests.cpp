@@ -4779,11 +4779,26 @@ private slots:
         QVERIFY(!html.contains(QStringLiteral("loom.com/share/abc123def")));
         QVERIFY(!html.contains(QStringLiteral("href=\"videoembed:4\"")));
 
-        // Verify inline positioning: video embed sits below the first heading.
+        // Verify inline positioning: video embed sits below the first heading
+        // and does not overlap a line immediately following it without a blank line.
+        const QString tightMd = QStringLiteral(
+            "# Heading\n"
+            "![MEAL Plan](https://www.youtube.com/watch?v=svaqvWbndgE)\n"
+            "Next line right underneath\n");
+        const QString tightHtml = Backend::renderReadingHtml(tightMd, QStringLiteral("#428bca"));
         Backend backend;
         QQuickTextDocument *reading = attachTextEdit(&backend);
         QVERIFY(reading);
         reading->textDocument()->setTextWidth(640);
+        reading->textDocument()->setHtml(tightHtml);
+        const QVariantList tightYs = backend.layoutVideoEmbeds(reading, {360});
+        QCOMPARE(tightYs.size(), 1);
+        QVERIFY(tightYs.at(0).toReal() > 0.0);
+        const QTextBlock lastBlock = reading->textDocument()->lastBlock();
+        QCOMPARE(lastBlock.text().trimmed(), QStringLiteral("Next line right underneath"));
+        QVERIFY(reading->textDocument()->documentLayout()->blockBoundingRect(lastBlock).top()
+                >= tightYs.at(0).toReal() + 360.0);
+
         reading->textDocument()->setHtml(html);
         const QVariantList ys = backend.layoutVideoEmbeds(reading, {360, 360, 360, 360});
         QCOMPARE(ys.size(), 4);

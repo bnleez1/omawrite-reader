@@ -31,9 +31,9 @@ upstream documentation, updated only where this fork changes behaviour.
   - **Vault search** (`Ctrl+Shift+F`) across every note, with the matching lines.
     Clicking a line opens the note with the match selected.
   - A **quick switcher** (`Ctrl+O`) that finds notes by fuzzy name, or creates one
-    (`Shift+Enter`). `Ctrl+Shift+O` is the file dialog, and `Ctrl+N` asks for a new
+    (`Shift+Enter`). `Ctrl+Shift+O` is the file dialog, and `Ctrl+N` or `Ctrl+T` asks for a new
     note's name (`Ctrl+Shift+N` opens a new window).
-  - **Tabs**: `Ctrl+Tab` and `Ctrl+Shift+Tab` move between them and `Ctrl+W`
+  - **Tabs**: `Ctrl+T` opens a new tab (note), `Ctrl+Tab` and `Ctrl+Shift+Tab` move between them and `Ctrl+W`
     closes one. `Alt+Left` and `Alt+Right` go back and forward. Tabs are
     remembered for each vault.
   - **`[[Wikilinks]]`** are highlighted in edit mode and clickable in read mode

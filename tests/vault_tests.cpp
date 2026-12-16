@@ -689,6 +689,23 @@ private slots:
         QCOMPARE(window->property("tabs").toList().size(), 1);
         QCOMPARE(window->property("currentPath").toString(), beta);
 
+        // Ctrl+T prompts for a new note and opens it in a new tab.
+        QTest::keyClick(window, Qt::Key_T, Qt::ControlModifier);
+        QObject *namePrompt = window->findChild<QObject *>(QStringLiteral("namePrompt"));
+        QVERIFY(namePrompt);
+        QTRY_VERIFY2(namePrompt->property("visible").toBool(), "new note prompt did not open on Ctrl+T");
+        auto *nameField = window->findChild<QQuickItem *>(QStringLiteral("namePromptField"));
+        QTRY_VERIFY(nameField && nameField->hasActiveFocus());
+        type(window, "Fresh Tab");
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(!namePrompt->property("visible").toBool());
+        QTRY_COMPARE(window->property("currentPath").toString(), dir.path() + "/Inbox/Fresh Tab.md");
+        QCOMPARE(window->property("tabs").toList().size(), 2);
+        QCOMPARE(window->property("currentTab").toInt(), 1);
+        QTest::keyClick(window, Qt::Key_W, Qt::ControlModifier);
+        QCOMPARE(window->property("tabs").toList().size(), 1);
+        QCOMPARE(window->property("currentPath").toString(), beta);
+
         // A link to a note that doesn't exist yet makes it, where app.json says.
         QMetaObject::invokeMethod(window, "followLink", Q_ARG(QVariant, QString("wikilink:Brand new")),
                                   Q_ARG(QVariant, false));

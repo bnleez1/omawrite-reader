@@ -44,7 +44,7 @@ Dialog {
     ].concat(vaultShortcuts ? [
         { key: "Ctrl+O", desc: qsTr("Quick Switcher (with a vault)") },
         { key: "Ctrl+Shift+O", desc: qsTr("Open File") },
-        { key: "Ctrl+N", desc: qsTr("New Note (with a vault)") },
+        { key: "Ctrl+N / Ctrl+T", desc: qsTr("New Note (with a vault)") },
         { key: "Ctrl+Shift+N", desc: qsTr("New Window") },
         { key: "Ctrl+Shift+F", desc: qsTr("Search Vault") },
         { key: "Ctrl+Shift+E", desc: qsTr("Toggle Files Sidebar") },

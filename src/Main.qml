@@ -971,6 +971,12 @@ ApplicationWindow {
     }
 
     Shortcut {
+        sequence: "Ctrl+T"
+        enabled: win.hasVault
+        onActivated: win.askNewNote("", false)
+    }
+
+    Shortcut {
         sequence: "Ctrl+Shift+O"
         enabled: win.vaultApi !== null
         onActivated: backend.openDialog()

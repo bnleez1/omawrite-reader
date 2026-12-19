@@ -22,6 +22,7 @@ Dialog {
         { key: "Ctrl+N", desc: qsTr("New Window") },
         { key: "Ctrl+P", desc: qsTr("Print") },
         { key: "Ctrl+Shift+P", desc: qsTr("Export as PDF") },
+        { key: "Ctrl+Shift+H", desc: qsTr("Open in Hype") },
         { key: "Ctrl+Z", desc: qsTr("Undo") },
         { key: "Ctrl+Shift+Z / Ctrl+Y", desc: qsTr("Redo") },
         { key: "F11 / Super+F", desc: qsTr("Fullscreen") },

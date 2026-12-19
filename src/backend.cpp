@@ -597,6 +597,56 @@ bool Backend::exportPdf(const QUrl &url) {
     return true;
 }
 
+bool Backend::openInHype(const QString &filePath) {
+    QString path = filePath.trimmed();
+    if (path.isEmpty()) {
+        path = m_fileUrl.isLocalFile() ? m_fileUrl.toLocalFile() : m_fileUrl.toString();
+    } else if (path.startsWith(QLatin1String("file://"))) {
+        path = QUrl(path).toLocalFile();
+    }
+
+    if (path.isEmpty()) {
+        setStatus(tr("Save the file before opening in Hype."));
+        return false;
+    }
+
+    const QFileInfo info(path);
+    const QString suffix = info.suffix().toLower();
+    if (suffix != QLatin1String("md") && suffix != QLatin1String("markdown")) {
+        setStatus(tr("Only Markdown files can be opened in Hype."));
+        return false;
+    }
+
+    const QString currentPath = m_fileUrl.isLocalFile() ? m_fileUrl.toLocalFile()
+                                                        : m_fileUrl.toString();
+    const bool isCurrent = !currentPath.isEmpty()
+                           && QFileInfo(currentPath).absoluteFilePath() == info.absoluteFilePath();
+    if (isCurrent && (m_modified || !info.exists()) && !m_autoSaveSuspended)
+        save();
+
+    if (!QFileInfo::exists(path)) {
+        setStatus(tr("Could not open %1 in Hype.").arg(info.fileName()));
+        return false;
+    }
+
+    QString hypeBin = qEnvironmentVariable("OMAWRITE_HYPE_BIN").trimmed();
+    if (hypeBin.isEmpty())
+        hypeBin = QStandardPaths::findExecutable(QStringLiteral("hype"));
+    if (hypeBin.isEmpty()) {
+        setStatus(tr("Hype is not installed."));
+        return false;
+    }
+
+    const bool started = QProcess::startDetached(hypeBin, { QStringLiteral("open"), path });
+    if (!started) {
+        setStatus(tr("Could not open %1 in Hype.").arg(info.fileName()));
+        return false;
+    }
+
+    setStatus(tr("Opened %1 in Hype.").arg(info.fileName()));
+    return true;
+}
+
 void Backend::newWindow() {
     const bool started = QProcess::startDetached(QCoreApplication::applicationFilePath(),
                                                  QStringList());

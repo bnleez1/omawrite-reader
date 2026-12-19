@@ -99,6 +99,7 @@ public:
     Q_INVOKABLE void printDocument();
     Q_INVOKABLE void exportPdfDialog();
     Q_INVOKABLE bool exportPdf(const QUrl &url);
+    Q_INVOKABLE bool openInHype(const QString &filePath = QString());
     Q_INVOKABLE void copyAsHtml();
     // Read mode shows the document rendered, raw HTML included, and can be
     // edited there; its edits come back to the source as plain Markdown.

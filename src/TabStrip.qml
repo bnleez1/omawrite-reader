@@ -12,6 +12,7 @@ Rectangle {
 
     signal activated(int index)
     signal closeRequested(int index)
+    signal openInHypeRequested(string path)
 
     color: ui.pageColor
 
@@ -79,11 +80,15 @@ Rectangle {
                 id: hit
                 anchors.fill: parent
                 hoverEnabled: true
-                acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+                acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
                 onClicked: function(mouse) {
                     if (mouse.button === Qt.MiddleButton)
                         strip.closeRequested(tab.index);
-                    else
+                    else if (mouse.button === Qt.RightButton) {
+                        tabContextMenu.tabIndex = tab.index;
+                        tabContextMenu.tabPath = tab.modelData.path || "";
+                        tabContextMenu.popup(tab, mouse.x, mouse.y);
+                    } else
                         strip.activated(tab.index);
                 }
             }
@@ -105,6 +110,26 @@ Rectangle {
                     acceptedButtons: Qt.NoButton
                 }
             }
+        }
+    }
+
+    Menu {
+        id: tabContextMenu
+        property int tabIndex: -1
+        property string tabPath: ""
+        readonly property bool isMarkdown: /\.(md|markdown)$/i.test(tabPath)
+
+        MenuItem {
+            text: qsTr("Open in Hype")
+            visible: tabContextMenu.isMarkdown
+            height: visible ? implicitHeight : 0
+            onTriggered: strip.openInHypeRequested(tabContextMenu.tabPath)
+        }
+        MenuItem {
+            text: qsTr("Close Tab")
+            visible: strip.tabs.length > 1
+            height: visible ? implicitHeight : 0
+            onTriggered: strip.closeRequested(tabContextMenu.tabIndex)
         }
     }
 }

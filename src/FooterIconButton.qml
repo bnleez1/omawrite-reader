@@ -235,6 +235,17 @@ Item {
                 context.moveTo(5.2, 8.6);
                 context.lineTo(7.2, 10.6);
                 context.lineTo(11, 6.4);
+            } else if (control.iconName === "hype") {
+                // A presentation slide on a stand with a play triangle.
+                context.rect(2, 3, 12, 8);
+                context.moveTo(8, 11);
+                context.lineTo(8, 13.5);
+                context.moveTo(5.5, 13.5);
+                context.lineTo(10.5, 13.5);
+                context.moveTo(6.8, 5.2);
+                context.lineTo(10.2, 7);
+                context.lineTo(6.8, 8.8);
+                context.closePath();
             } else if (control.iconName === "close") {
                 context.moveTo(4, 4);
                 context.lineTo(12, 12);

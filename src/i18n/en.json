@@ -202,5 +202,11 @@
   "Embedded video requires Qt WebEngine.": "Embedded video requires Qt WebEngine.",
   "Hide Video": "Hide Video",
   "Open in Browser": "Open in Browser",
-  "Show Video": "Show Video"
+  "Show Video": "Show Video",
+  "Could not open %1 in Hype.": "Could not open %1 in Hype.",
+  "Hype is not installed.": "Hype is not installed.",
+  "Only Markdown files can be opened in Hype.": "Only Markdown files can be opened in Hype.",
+  "Open in Hype": "Open in Hype",
+  "Opened %1 in Hype.": "Opened %1 in Hype.",
+  "Save the file before opening in Hype.": "Save the file before opening in Hype."
 }

@@ -29,6 +29,7 @@ Rectangle {
     signal openVaultRequested()
     signal expandedEdited(var folders)
     signal templateRequested(string absolute)
+    signal openInHypeRequested(string absolute)
 
     color: ui.panelColor
     clip: true
@@ -691,6 +692,12 @@ Rectangle {
         MenuItem {
             text: qsTr("New Folder Here")
             onTriggered: side.newFolderRequested(contextMenu.folderOfRow)
+        }
+        MenuItem {
+            text: qsTr("Open in Hype")
+            visible: contextMenu.row.markdown === true
+            height: visible ? implicitHeight : 0
+            onTriggered: side.openInHypeRequested(contextMenu.row.absolute)
         }
         MenuItem {
             text: qsTr("Open in Obsidian")

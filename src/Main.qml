@@ -1060,6 +1060,12 @@ ApplicationWindow {
     }
 
     Shortcut {
+        sequence: "Ctrl+Shift+H"
+        enabled: !pdfViewer.visible
+        onActivated: { win.flushReaderEdits(); backend.openInHype() }
+    }
+
+    Shortcut {
         sequence: "Ctrl+Shift+C"
         enabled: !pdfViewer.visible
         onActivated: { win.flushReaderEdits(); backend.copyAsHtml() }
@@ -2314,6 +2320,22 @@ ApplicationWindow {
                 onClicked: win.setReadMode(!win.readMode)
             }
 
+            FooterIconButton {
+                objectName: "openInHypeButton"
+                visible: !pdfViewer.visible
+                iconName: "hype"
+                size: win.scaledSize(16)
+                iconColor: win.mutedColor
+                opacity: backend.fileUrl.toString().length > 0 ? 0.75 : 0.35
+                tooltip: qsTr("Open in Hype")
+                tooltipColor: win.panelColor
+                tooltipTextColor: win.textColor
+                onClicked: {
+                    win.flushReaderEdits();
+                    backend.openInHype();
+                }
+            }
+
             Label {
                 text: backend.status
                 color: win.mutedColor
@@ -2602,6 +2624,11 @@ ApplicationWindow {
                 modified: backend.modified
                 onActivated: function(index) { win.activateTab(index); }
                 onCloseRequested: function(index) { win.closeTab(index); }
+                onOpenInHypeRequested: function(path) {
+                    if (path === win.currentPath)
+                        win.flushReaderEdits();
+                    backend.openInHype(path);
+                }
             }
         }
 
@@ -2632,6 +2659,11 @@ ApplicationWindow {
                 onExpandedEdited: function(folders) { win.setExpandedFolders(folders); }
                 onTemplateRequested: function(absolute) {
                     win.insertMarkdown(win.vaultApi.templateText(absolute, win.currentPath));
+                }
+                onOpenInHypeRequested: function(absolute) {
+                    if (absolute === win.currentPath)
+                        win.flushReaderEdits();
+                    backend.openInHype(absolute);
                 }
                 Component.onCompleted: reveal(win.currentPath)
             }

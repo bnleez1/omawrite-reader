@@ -4730,6 +4730,57 @@ private slots:
         QCOMPARE(backend.status(), QStringLiteral("Exported exported-note.pdf."));
     }
 
+    void openInHypeSavesCurrentMarkdownAndLaunchesHype() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        const QString logPath = dir.filePath(QStringLiteral("hype-args.txt"));
+        const QString fakeHype = dir.filePath(QStringLiteral("fake-hype.sh"));
+        writeFile(fakeHype,
+                  QByteArray("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"")
+                  + logPath.toUtf8() + QByteArray("\"\n"));
+        QVERIFY(QFile::setPermissions(fakeHype,
+                                      QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                          | QFileDevice::ExeOwner));
+
+        const QByteArray previousBin = qgetenv("OMAWRITE_HYPE_BIN");
+        qputenv("OMAWRITE_HYPE_BIN", fakeHype.toUtf8());
+        auto restoreEnv = qScopeGuard([&previousBin]() {
+            if (previousBin.isNull())
+                qunsetenv("OMAWRITE_HYPE_BIN");
+            else
+                qputenv("OMAWRITE_HYPE_BIN", previousBin);
+        });
+
+        Backend backend;
+        QVERIFY(attachTextEdit(&backend));
+
+        // Untitled documents cannot be opened in Hype until saved.
+        QVERIFY(!backend.openInHype());
+        QCOMPARE(backend.status(), QStringLiteral("Save the file before opening in Hype."));
+
+        // Non-Markdown files are rejected.
+        const QString txtPath = dir.filePath(QStringLiteral("notes.txt"));
+        writeFile(txtPath, "Plain text\n");
+        QVERIFY(!backend.openInHype(txtPath));
+        QCOMPARE(backend.status(), QStringLiteral("Only Markdown files can be opened in Hype."));
+
+        // Opening the current modified Markdown note saves it first and passes "open <path>".
+        const QString mdPath = dir.filePath(QStringLiteral("slides.md"));
+        writeFile(mdPath, "# Old Slide\n");
+        backend.open(QUrl::fromLocalFile(mdPath));
+        backend.m_document->setPlainText(QStringLiteral("# Updated Slide\n"));
+        backend.editorTextChanged();
+        QVERIFY(backend.modified());
+
+        QVERIFY(backend.openInHype());
+        QVERIFY(!backend.modified());
+        QCOMPARE(readFile(mdPath), QByteArray("# Updated Slide\n"));
+        QCOMPARE(backend.status(), QStringLiteral("Opened slides.md in Hype."));
+        QTRY_COMPARE(readFile(logPath),
+                     QByteArray("open\n") + mdPath.toUtf8() + QByteArray("\n"));
+    }
+
     void extractsAndRendersVideoEmbeds() {
         const QString md = QStringLiteral(
             "---\n"

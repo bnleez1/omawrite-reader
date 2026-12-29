@@ -30,6 +30,7 @@ Rectangle {
     signal expandedEdited(var folders)
     signal templateRequested(string absolute)
     signal openInHypeRequested(string absolute)
+    signal copyUrlRequested(string absolute)
 
     color: ui.panelColor
     clip: true
@@ -684,6 +685,12 @@ Rectangle {
             height: visible ? implicitHeight : 0
             onTriggered: side.vaultApi.setBookmarked(contextMenu.row.absolute,
                                                     !side.isBookmarked(contextMenu.row.absolute))
+        }
+        MenuItem {
+            text: qsTr("Copy URL")
+            visible: contextMenu.row.folder === false
+            height: visible ? implicitHeight : 0
+            onTriggered: side.copyUrlRequested(contextMenu.row.absolute)
         }
         MenuItem {
             text: qsTr("New Note Here")

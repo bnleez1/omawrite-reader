@@ -13,6 +13,7 @@
 #include "backend.h"
 #include "cli.h"
 #include "portalfilepicker.h"
+#include "remoteopener.h"
 #include "systemtheme.h"
 #include "translator.h"
 #include "vault.h"
@@ -37,6 +38,16 @@ int main(int argc, char *argv[]) {
     app.setApplicationName(QStringLiteral("omawrite"));
     app.setDesktopFileName(QStringLiteral("omawrite"));
     app.setWindowIcon(QIcon::fromTheme(QStringLiteral("omawrite")));
+
+    const QStringList args = app.arguments();
+    const QString rawArgument = args.size() > 1 ? args.at(1) : QString();
+    const bool isOmawriteUri = rawArgument.trimmed().startsWith(
+        QLatin1String("omawrite:"), Qt::CaseInsensitive);
+    const QString argument = Backend::resolveOpenTarget(rawArgument);
+    if (isOmawriteUri && !argument.isEmpty()
+            && RemoteOpener::sendToRunningInstance(rawArgument)) {
+        return 0;
+    }
 
     QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/IBMPlexMono-Regular.ttf"));
     QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/IBMPlexMono-Italic.ttf"));
@@ -112,8 +123,6 @@ int main(int argc, char *argv[]) {
 
     // A folder argument opens as a vault; a file opens inside the Obsidian
     // vault that holds it, and otherwise the last vault comes back.
-    const QStringList args = app.arguments();
-    const QString argument = args.size() > 1 ? QFileInfo(args.at(1)).absoluteFilePath() : QString();
     const bool folderArgument = !argument.isEmpty() && QFileInfo(argument).isDir();
     QString vaultRoot = QSettings().value(QStringLiteral("vault/root")).toString();
     if (folderArgument)
@@ -136,12 +145,19 @@ int main(int argc, char *argv[]) {
     QObject *window = engine.rootObjects().constFirst();
     backend.setParentWindow(qobject_cast<QWindow *>(window));
 
+    RemoteOpener remoteOpener(&app);
+    remoteOpener.registerService();
+    QObject::connect(&remoteOpener, &RemoteOpener::openRequested, window,
+                     [window](const QString &path) {
+        QMetaObject::invokeMethod(window, "openExternalPath", Q_ARG(QVariant, path));
+    });
+
     if (!argument.isEmpty() && !folderArgument) {
         if (argument.endsWith(QLatin1String(".pdf"), Qt::CaseInsensitive)) {
             const QVariant url = QUrl::fromLocalFile(argument);
             QMetaObject::invokeMethod(window, "requestOpen", Q_ARG(QVariant, url));
         } else {
-            backend.openOrStartFile(QUrl::fromLocalFile(args.at(1)));
+            backend.openOrStartFile(QUrl::fromLocalFile(argument));
         }
     }
 

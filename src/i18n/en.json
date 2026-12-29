@@ -208,5 +208,8 @@
   "Only Markdown files can be opened in Hype.": "Only Markdown files can be opened in Hype.",
   "Open in Hype": "Open in Hype",
   "Opened %1 in Hype.": "Opened %1 in Hype.",
-  "Save the file before opening in Hype.": "Save the file before opening in Hype."
+  "Save the file before opening in Hype.": "Save the file before opening in Hype.",
+  "Copied URL for %1.": "Copied URL for %1.",
+  "Copy URL": "Copy URL",
+  "Save the file before copying its URL.": "Save the file before copying its URL."
 }

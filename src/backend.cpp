@@ -36,6 +36,7 @@
 #include <QTextLayout>
 #include <QTextStream>
 #include <QUrl>
+#include <QUrlQuery>
 #include <QVariantMap>
 #include <QWindow>
 
@@ -179,10 +180,68 @@ QString Backend::normalizedLinkUrl(const QString &clipboardText) {
     if (webUrl && url.host().isEmpty())
         return {};
 
+    if (scheme == QStringLiteral("omawrite")) {
+        if (resolveOpenTarget(candidate).isEmpty())
+            return {};
+        return url.toString(QUrl::FullyEncoded);
+    }
+
     if (!webUrl && scheme != QStringLiteral("mailto"))
         return {};
 
     return url.toString();
+}
+
+QString Backend::noteUrl(const QString &filePath) {
+    QString path = filePath.trimmed();
+    if (path.isEmpty())
+        return {};
+
+    if (path.startsWith(QLatin1String("file:"), Qt::CaseInsensitive)) {
+        const QUrl fileUrl(path);
+        if (!fileUrl.isLocalFile())
+            return {};
+        path = fileUrl.toLocalFile();
+    }
+
+    if (path.isEmpty())
+        return {};
+
+    const QString absolute = QFileInfo(path).absoluteFilePath();
+    return QStringLiteral("omawrite://open?path=")
+           + QString::fromLatin1(QUrl::toPercentEncoding(absolute));
+}
+
+QString Backend::resolveOpenTarget(const QString &input) {
+    const QString trimmed = input.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+
+    if (trimmed.startsWith(QLatin1String("omawrite:"), Qt::CaseInsensitive)) {
+        const QUrl url(trimmed);
+        if (!url.isValid())
+            return {};
+        const QUrlQuery query(url);
+        QString target = query.queryItemValue(QStringLiteral("path"), QUrl::FullyDecoded);
+        if (target.isEmpty())
+            target = query.queryItemValue(QStringLiteral("file"), QUrl::FullyDecoded);
+        if (target.isEmpty() && url.host().isEmpty())
+            target = url.path(QUrl::FullyDecoded);
+        target = target.trimmed();
+        if (target.isEmpty())
+            return {};
+        return QFileInfo(target).absoluteFilePath();
+    }
+
+    if (trimmed.startsWith(QLatin1String("file:"), Qt::CaseInsensitive)) {
+        const QUrl url(trimmed);
+        if (!url.isValid() || !url.isLocalFile())
+            return {};
+        const QString local = url.toLocalFile();
+        return local.isEmpty() ? QString() : QFileInfo(local).absoluteFilePath();
+    }
+
+    return QFileInfo(trimmed).absoluteFilePath();
 }
 
 Backend::Backend(QObject *parent) : QObject(parent) {
@@ -644,6 +703,27 @@ bool Backend::openInHype(const QString &filePath) {
     }
 
     setStatus(tr("Opened %1 in Hype.").arg(info.fileName()));
+    return true;
+}
+
+bool Backend::copyNoteUrl(const QString &filePath) {
+    QString path = filePath.trimmed();
+    if (path.isEmpty()) {
+        path = m_fileUrl.isLocalFile() ? m_fileUrl.toLocalFile() : m_fileUrl.toString();
+    } else if (path.startsWith(QLatin1String("file:"), Qt::CaseInsensitive)) {
+        const QUrl fileUrl(path);
+        path = fileUrl.isLocalFile() ? fileUrl.toLocalFile() : QString();
+    }
+
+    const QString url = noteUrl(path);
+    if (url.isEmpty()) {
+        setStatus(tr("Save the file before copying its URL."));
+        return false;
+    }
+
+    if (QClipboard *clipboard = QGuiApplication::clipboard())
+        clipboard->setText(url);
+    setStatus(tr("Copied URL for %1.").arg(QFileInfo(path).fileName()));
     return true;
 }
 

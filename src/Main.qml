@@ -279,6 +279,20 @@ ApplicationWindow {
         requestOpen(fileUrlFor(absolute));
     }
 
+    function openExternalPath(path) {
+        if (!path || path.length === 0)
+            return;
+        if (vaultApi && !hasVault) {
+            var detected = vaultApi.vaultForFile(path);
+            if (detected.length > 0)
+                vaultApi.setRoot(detected);
+        }
+        openPath(path, true);
+        win.show();
+        win.raise();
+        win.requestActivate();
+    }
+
     function rememberTabPosition() {
         if (restoringTab)
             return;
@@ -470,6 +484,12 @@ ApplicationWindow {
                 var offset = videoEmbeds.focusEmbed(idx);
                 readerFlick.contentY = Math.max(0, videoEmbeds.y + offset - scaledSize(12));
             }
+            return;
+        }
+        if (url.toLowerCase().indexOf("omawrite:") === 0) {
+            var omawritePath = backend.resolveOpenTarget(url);
+            if (omawritePath.length > 0)
+                openPath(omawritePath, newTab);
             return;
         }
         if (url.indexOf("file://") === 0 && /\.pdf$/i.test(localPath(url))) {
@@ -2629,6 +2649,7 @@ ApplicationWindow {
                         win.flushReaderEdits();
                     backend.openInHype(path);
                 }
+                onCopyUrlRequested: function(path) { backend.copyNoteUrl(path); }
             }
         }
 
@@ -2665,6 +2686,7 @@ ApplicationWindow {
                         win.flushReaderEdits();
                     backend.openInHype(absolute);
                 }
+                onCopyUrlRequested: function(absolute) { backend.copyNoteUrl(absolute); }
                 Component.onCompleted: reveal(win.currentPath)
             }
         }

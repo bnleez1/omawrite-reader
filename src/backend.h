@@ -71,6 +71,8 @@ public:
     static QStringList selectableFontFamilies(const QStringList &families);
     static int countWords(const QString &text);
     static QString normalizedLinkUrl(const QString &clipboardText);
+    Q_INVOKABLE static QString noteUrl(const QString &filePath);
+    Q_INVOKABLE static QString resolveOpenTarget(const QString &input);
     static QString suggestedFileName(const QString &text);
     static QString untitledName();
     static QString tomlValue(const QString &text);
@@ -100,6 +102,7 @@ public:
     Q_INVOKABLE void exportPdfDialog();
     Q_INVOKABLE bool exportPdf(const QUrl &url);
     Q_INVOKABLE bool openInHype(const QString &filePath = QString());
+    Q_INVOKABLE bool copyNoteUrl(const QString &filePath = QString());
     Q_INVOKABLE void copyAsHtml();
     // Read mode shows the document rendered, raw HTML included, and can be
     // edited there; its edits come back to the source as plain Markdown.

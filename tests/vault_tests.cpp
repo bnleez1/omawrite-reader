@@ -809,6 +809,50 @@ private slots:
         }
     }
 
+    void followsAndOpensOmawriteUrlsInApp() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString first = dir.filePath(QStringLiteral("First Note.md"));
+        const QString second = dir.filePath(QStringLiteral("Second Note.md"));
+        auto writeNote = [](const QString &path, const QByteArray &text) {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            QCOMPARE(f.write(text), qint64(text.size()));
+        };
+        writeNote(first, "# First\n");
+        writeNote(second, "# Second\n");
+
+        Backend backend;
+        Vault vault;
+        vault.setRoot(dir.path());
+        QTRY_VERIFY(!vault.indexing());
+
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        engine.rootContext()->setContextProperty(QStringLiteral("vault"), &vault);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(QFINDTESTDATA("../src/Main.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> root(component.create());
+        QVERIFY(root);
+
+        QVERIFY(QMetaObject::invokeMethod(root.data(), "openPath",
+                                          Q_ARG(QVariant, first), Q_ARG(QVariant, false),
+                                          Q_ARG(QVariant, QVariant())));
+        QTRY_COMPARE(root->property("currentPath").toString(), first);
+
+        // Following an omawrite:// link in a note opens the target directly in Write.
+        QVERIFY(QMetaObject::invokeMethod(root.data(), "followLink",
+                                          Q_ARG(QVariant, Backend::noteUrl(second)),
+                                          Q_ARG(QVariant, false)));
+        QTRY_COMPARE(root->property("currentPath").toString(), second);
+
+        // An external omawrite:// URI forwarded via D-Bus opens in a new tab.
+        QVERIFY(QMetaObject::invokeMethod(root.data(), "openExternalPath",
+                                          Q_ARG(QVariant, first)));
+        QTRY_COMPARE(root->property("currentPath").toString(), first);
+        QCOMPARE(root->property("tabs").toList().size(), 2);
+    }
+
 private:
     QTemporaryDir m_settings;
 };

@@ -13,6 +13,7 @@ Rectangle {
     signal activated(int index)
     signal closeRequested(int index)
     signal openInHypeRequested(string path)
+    signal copyUrlRequested(string path)
 
     color: ui.pageColor
 
@@ -118,7 +119,14 @@ Rectangle {
         property int tabIndex: -1
         property string tabPath: ""
         readonly property bool isMarkdown: /\.(md|markdown)$/i.test(tabPath)
+        readonly property bool hasPath: tabPath.length > 0
 
+        MenuItem {
+            text: qsTr("Copy URL")
+            visible: tabContextMenu.hasPath
+            height: visible ? implicitHeight : 0
+            onTriggered: strip.copyUrlRequested(tabContextMenu.tabPath)
+        }
         MenuItem {
             text: qsTr("Open in Hype")
             visible: tabContextMenu.isMarkdown

@@ -4781,6 +4781,63 @@ private slots:
                      QByteArray("open\n") + mdPath.toUtf8() + QByteArray("\n"));
     }
 
+    void buildsResolvesAndCopiesNoteUrls() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        const QString trickyPath = dir.filePath(
+            QStringLiteral("Essay Templates + (1) #2 & 100% Autónoma.md"));
+        writeFile(trickyPath, "# Tricky\n");
+
+        const QString url = Backend::noteUrl(trickyPath);
+        QVERIFY(url.startsWith(QStringLiteral("omawrite://open?path=")));
+        QVERIFY(!url.contains(QLatin1Char(' ')));
+        QVERIFY(!url.contains(QLatin1Char('(')));
+        QVERIFY(!url.contains(QLatin1Char(')')));
+        QCOMPARE(Backend::resolveOpenTarget(url), trickyPath);
+        QCOMPARE(Backend::noteUrl(QUrl::fromLocalFile(trickyPath).toString()), url);
+
+        // Alternate URI shapes and plain/file:// inputs resolve cleanly too.
+        QCOMPARE(Backend::resolveOpenTarget(
+                     QStringLiteral("omawrite://open?file=")
+                     + QString::fromLatin1(QUrl::toPercentEncoding(trickyPath))),
+                 trickyPath);
+        QCOMPARE(Backend::resolveOpenTarget(
+                     QStringLiteral("omawrite://")
+                     + QString::fromLatin1(QUrl::toPercentEncoding(trickyPath, "/"))),
+                 trickyPath);
+        QCOMPARE(Backend::resolveOpenTarget(QUrl::fromLocalFile(trickyPath).toString()),
+                 trickyPath);
+        QCOMPARE(Backend::resolveOpenTarget(trickyPath), trickyPath);
+        QVERIFY(Backend::resolveOpenTarget(QStringLiteral("omawrite://open")).isEmpty());
+        QVERIFY(Backend::resolveOpenTarget(QStringLiteral("omawrite://open?path=")).isEmpty());
+
+        // Ctrl+K / link pasting accepts valid omawrite:// URLs and keeps encoding.
+        QCOMPARE(Backend::normalizedLinkUrl(url), url);
+        QVERIFY(Backend::normalizedLinkUrl(QStringLiteral("omawrite://open")).isEmpty());
+
+        Backend backend;
+        QVERIFY(attachTextEdit(&backend));
+
+        // Untitled documents cannot copy a URL until saved.
+        QVERIFY(!backend.copyNoteUrl());
+        QCOMPARE(backend.status(), QStringLiteral("Save the file before copying its URL."));
+
+        // Explicit file path (as from a file tree or tab context menu).
+        QVERIFY(backend.copyNoteUrl(trickyPath));
+        QCOMPARE(QGuiApplication::clipboard()->text(), url);
+        QCOMPARE(backend.status(),
+                 QStringLiteral("Copied URL for Essay Templates + (1) #2 & 100% Autónoma.md."));
+
+        // Open file with no argument uses the current note.
+        const QString secondPath = dir.filePath(QStringLiteral("Second Note.md"));
+        writeFile(secondPath, "# Second\n");
+        backend.open(QUrl::fromLocalFile(secondPath));
+        QVERIFY(backend.copyNoteUrl());
+        QCOMPARE(QGuiApplication::clipboard()->text(), Backend::noteUrl(secondPath));
+        QCOMPARE(backend.status(), QStringLiteral("Copied URL for Second Note.md."));
+    }
+
     void extractsAndRendersVideoEmbeds() {
         const QString md = QStringLiteral(
             "---\n"

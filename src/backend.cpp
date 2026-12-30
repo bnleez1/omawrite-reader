@@ -878,6 +878,37 @@ QString Backend::readingMarkdown(const QTextDocument &reading) {
         return font;
     }();
     copy->setDefaultFont(proportional);
+    // Qt's HTML parser styles <code> with font-family "monospace" without
+    // setting FontFixedPitch, and QTextMarkdownWriter relies on
+    // QFontInfo::fixedPitch(). Fonts like Noto Sans Mono match "monospace" in
+    // fontconfig yet report fixedPitch() == false, which drops backticks.
+    QList<QPair<int, int>> codeSpans;
+    for (QTextBlock block = copy->begin(); block.isValid(); block = block.next()) {
+        if (block.blockFormat().nonBreakableLines()
+            || block.blockFormat().hasProperty(QTextFormat::BlockCodeFence))
+            continue;
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const QTextFragment frag = it.fragment();
+            if (!frag.isValid())
+                continue;
+            const QTextCharFormat fmt = frag.charFormat();
+            if (fmt.fontFixedPitch())
+                continue;
+            if (fmt.fontFamilies().toStringList().contains(
+                    QStringLiteral("monospace"), Qt::CaseInsensitive))
+                codeSpans.append({frag.position(), frag.length()});
+        }
+    }
+    if (!codeSpans.isEmpty()) {
+        QTextCharFormat fixed;
+        fixed.setFontFixedPitch(true);
+        QTextCursor cursor(copy.get());
+        for (const auto &span : codeSpans) {
+            cursor.setPosition(span.first);
+            cursor.setPosition(span.first + span.second, QTextCursor::KeepAnchor);
+            cursor.mergeCharFormat(fixed);
+        }
+    }
     for (QTextCursor found = copy->find(QString(QChar::LineSeparator)); !found.isNull();
          found = copy->find(QString(QChar::LineSeparator), found))
         found.insertText(QString(breakMark));

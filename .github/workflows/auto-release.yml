@@ -39,12 +39,16 @@ jobs:
           fi
 
           BASE_TAG="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | awk 'NR==1{print}' || true)"
-          [[ -n "$BASE_TAG" ]] || BASE_TAG="v0.1.0"
+          [[ -n "$BASE_TAG" ]] || BASE_TAG="v0.7.9"
 
           LATEST_READER="$(git tag -l "${BASE_TAG}-reader.*" --sort=-v:refname | grep -E "^${BASE_TAG//./\.}-reader\.[0-9]+$" | awk 'NR==1{print}' || true)"
 
           if [[ -z "$LATEST_READER" ]]; then
-            PREV_TAG="$BASE_TAG"
+            if git rev-parse -q --verify "refs/tags/${BASE_TAG}" >/dev/null; then
+              PREV_TAG="$BASE_TAG"
+            else
+              PREV_TAG=""
+            fi
             NEXT_NUM=1
           else
             PREV_TAG="$LATEST_READER"
@@ -57,11 +61,17 @@ jobs:
             NEXT_TAG="${BASE_TAG}-reader.${NEXT_NUM}"
           done
 
-          CHANGES="$(git log -n 50 --pretty=format:'- %s (%h)' "${PREV_TAG}..HEAD")"
+          if [[ -n "$PREV_TAG" ]]; then
+            CHANGES="$(git log -n 50 --pretty=format:'- %s (%h)' "${PREV_TAG}..HEAD")"
+            CHANGELOG_LINE=$'\n\n**Full Changelog**: '"https://github.com/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${NEXT_TAG}"
+          else
+            CHANGES="$(git log -n 50 --pretty=format:'- %s (%h)' HEAD)"
+            CHANGELOG_LINE=""
+          fi
+
           if [[ -z "$CHANGES" ]]; then
             CHANGES="$(git log -n 1 --pretty=format:'- %s (%h)' HEAD)"
           fi
-          CHANGELOG_LINE=$'\n\n**Full Changelog**: '"https://github.com/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${NEXT_TAG}"
 
           NOTES="$(printf "## What's Changed\n\n%s%s\n" "$CHANGES" "$CHANGELOG_LINE")"
 

@@ -1,0 +1,74 @@
+name: Auto Release
+
+on:
+  push:
+    branches:
+      - reader-mode
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: auto-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Create updated release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_NAME: "Omawrite Reader"
+        run: |
+          set -euo pipefail
+
+          git fetch --tags --quiet
+
+          if git tag --points-at HEAD | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+-reader\.[0-9]+$'; then
+            echo "HEAD is already tagged with a reader release tag; skipping."
+            exit 0
+          fi
+
+          BASE_TAG="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | awk 'NR==1{print}' || true)"
+          [[ -n "$BASE_TAG" ]] || BASE_TAG="v0.1.0"
+
+          LATEST_READER="$(git tag -l "${BASE_TAG}-reader.*" --sort=-v:refname | grep -E "^${BASE_TAG//./\.}-reader\.[0-9]+$" | awk 'NR==1{print}' || true)"
+
+          if [[ -z "$LATEST_READER" ]]; then
+            PREV_TAG="$BASE_TAG"
+            NEXT_NUM=1
+          else
+            PREV_TAG="$LATEST_READER"
+            NEXT_NUM=$(( ${LATEST_READER##*-reader.} + 1 ))
+          fi
+
+          NEXT_TAG="${BASE_TAG}-reader.${NEXT_NUM}"
+          while git rev-parse -q --verify "refs/tags/${NEXT_TAG}" >/dev/null; do
+            NEXT_NUM=$((NEXT_NUM + 1))
+            NEXT_TAG="${BASE_TAG}-reader.${NEXT_NUM}"
+          done
+
+          CHANGES="$(git log -n 50 --pretty=format:'- %s (%h)' "${PREV_TAG}..HEAD")"
+          if [[ -z "$CHANGES" ]]; then
+            CHANGES="$(git log -n 1 --pretty=format:'- %s (%h)' HEAD)"
+          fi
+          CHANGELOG_LINE=$'\n\n**Full Changelog**: '"https://github.com/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${NEXT_TAG}"
+
+          NOTES="$(printf "## What's Changed\n\n%s%s\n" "$CHANGES" "$CHANGELOG_LINE")"
+
+          gh release create "$NEXT_TAG" \
+            --target "${GITHUB_SHA}" \
+            --title "${APP_NAME} ${NEXT_TAG}" \
+            --notes "$NOTES" \
+            --latest
+
+          echo "Published release ${NEXT_TAG} for ${GITHUB_SHA}"

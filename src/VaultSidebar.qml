@@ -18,6 +18,7 @@ Rectangle {
     readonly property var recentFiles: vaultApi ? vaultApi.recentFiles : []
     readonly property var templates: hasVault && vaultApi.revision >= 0 ? vaultApi.templates() : []
     readonly property bool showingFileList: mode === "bookmarks" || mode === "recent" || mode === "templates"
+    readonly property bool anyFolderExpanded: rows.some(row => row.folder === true && row.expanded === true)
     readonly property bool canBookmarkCurrent: hasVault && /\.(md|markdown|txt|pdf)$/i.test(currentPath)
                                                && vaultApi.contains(currentPath)
 
@@ -110,6 +111,12 @@ Rectangle {
         else
             next.push(path);
         expandedEdited(next);
+    }
+
+    function toggleAllFolders() {
+        if (!hasVault)
+            return;
+        expandedEdited(anyFolderExpanded ? [] : vaultApi.folders());
     }
 
     function reveal(absolute) {
@@ -325,14 +332,15 @@ Rectangle {
                 onClicked: side.newFolderRequested("")
             }
             FooterIconButton {
-                iconName: "collapse"
+                objectName: "toggleFoldersButton"
+                iconName: side.anyFolderExpanded ? "collapse" : "expand"
                 visible: side.mode === "files" || side.mode === "search"
                 size: ui.scaledSize(15)
                 iconColor: ui.mutedColor
-                tooltip: qsTr("Collapse All")
+                tooltip: side.anyFolderExpanded ? qsTr("Collapse All") : qsTr("Expand All")
                 tooltipColor: ui.pageColor
                 tooltipTextColor: ui.textColor
-                onClicked: side.expandedEdited([])
+                onClicked: side.toggleAllFolders()
             }
         }
 

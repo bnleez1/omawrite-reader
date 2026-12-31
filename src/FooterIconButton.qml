@@ -194,6 +194,16 @@ Item {
                 context.lineTo(11, 13.5);
                 context.moveTo(3, 8);
                 context.lineTo(13, 8);
+            } else if (control.iconName === "expand") {
+                // Two chevrons opening from a line.
+                context.moveTo(5, 5.5);
+                context.lineTo(8, 2.5);
+                context.lineTo(11, 5.5);
+                context.moveTo(5, 10.5);
+                context.lineTo(8, 13.5);
+                context.lineTo(11, 10.5);
+                context.moveTo(3, 8);
+                context.lineTo(13, 8);
             } else if (control.iconName === "outline") {
                 context.moveTo(2.5, 3.5);
                 context.lineTo(13.5, 3.5);

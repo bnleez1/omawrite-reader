@@ -390,6 +390,7 @@ Vault::Index Vault::scan(const QString &root, const Index &previous) {
         index.byPath.insert((markdown ? stripMd(rel) : rel).toLower(), rel);
     }
 
+    std::sort(index.folders.begin(), index.folders.end());
     QCollator collator;
     collator.setNumericMode(true);
     collator.setCaseSensitivity(Qt::CaseInsensitive);
@@ -606,6 +607,10 @@ QVariantList Vault::treeRows(const QStringList &expanded) const {
     };
     walk(QString(), 0);
     return rows;
+}
+
+QStringList Vault::folders() const {
+    return m_index->folders;
 }
 
 QStringList Vault::ancestors(const QString &rel) const {

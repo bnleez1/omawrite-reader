@@ -853,6 +853,70 @@ private slots:
         QCOMPARE(root->property("tabs").toList().size(), 2);
     }
 
+    void togglesExpandAndCollapseAllFolders() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        makeVault(dir.path());
+        write(dir.filePath("Notes/Deep/Leaf.md"), "# Leaf\n");
+
+        Backend backend;
+        Vault vault;
+        vault.setRoot(dir.path());
+        vault.setSetting("expanded", "[]");
+        QTRY_VERIFY(!vault.indexing());
+        QCOMPARE(vault.folders(), (QStringList{"Inbox", "Notes", "Notes/Deep"}));
+
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+        engine.rootContext()->setContextProperty(QStringLiteral("vault"), &vault);
+        QQmlComponent component(&engine, QUrl::fromLocalFile(QFINDTESTDATA("../src/Main.qml")));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> object(component.create());
+        auto *window = qobject_cast<QQuickWindow *>(object.data());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        auto *toggleButton = window->findChild<QObject *>(QStringLiteral("toggleFoldersButton"));
+        auto *fileTree = window->findChild<QObject *>(QStringLiteral("fileTree"));
+        QVERIFY(toggleButton && fileTree);
+
+        // Initially no folders are expanded: button offers Expand All.
+        QCOMPARE(window->property("expandedFolders").toStringList(), QStringList{});
+        QCOMPARE(toggleButton->property("iconName").toString(), QStringLiteral("expand"));
+        QCOMPARE(toggleButton->property("tooltip").toString(), QStringLiteral("Expand All"));
+        const int collapsedCount = fileTree->property("count").toInt();
+        QCOMPARE(collapsedCount, 3); // Inbox, Notes, Gamma
+
+        // Clicking expands every folder, including nested subfolders.
+        QVERIFY(QMetaObject::invokeMethod(toggleButton, "clicked"));
+        QTRY_COMPARE(window->property("expandedFolders").toStringList(),
+                     (QStringList{"Inbox", "Notes", "Notes/Deep"}));
+        QCOMPARE(toggleButton->property("iconName").toString(), QStringLiteral("collapse"));
+        QCOMPARE(toggleButton->property("tooltip").toString(), QStringLiteral("Collapse All"));
+        QTRY_VERIFY(fileTree->property("count").toInt() > collapsedCount);
+        const QStringList expandedNames = names(vault.treeRows(window->property("expandedFolders").toStringList()));
+        QVERIFY(expandedNames.contains(QStringLiteral("Deep")));
+        QVERIFY(expandedNames.contains(QStringLiteral("Leaf")));
+        QVERIFY(expandedNames.contains(QStringLiteral("Beta")));
+
+        // Clicking again collapses every folder.
+        QVERIFY(QMetaObject::invokeMethod(toggleButton, "clicked"));
+        QTRY_COMPARE(window->property("expandedFolders").toStringList(), QStringList{});
+        QCOMPARE(toggleButton->property("iconName").toString(), QStringLiteral("expand"));
+        QCOMPARE(toggleButton->property("tooltip").toString(), QStringLiteral("Expand All"));
+        QTRY_COMPARE(fileTree->property("count").toInt(), collapsedCount);
+
+        // If only a nested folder is left in expandedFolders while its parent is collapsed,
+        // no folder is visibly expanded, so the button offers Expand All and expands everything.
+        QVERIFY(QMetaObject::invokeMethod(window, "setExpandedFolders",
+                                          Q_ARG(QVariant, QStringList{QStringLiteral("Notes/Deep")})));
+        QTRY_COMPARE(toggleButton->property("iconName").toString(), QStringLiteral("expand"));
+        QVERIFY(QMetaObject::invokeMethod(toggleButton, "clicked"));
+        QTRY_COMPARE(window->property("expandedFolders").toStringList(),
+                     (QStringList{"Inbox", "Notes", "Notes/Deep"}));
+        QCOMPARE(toggleButton->property("iconName").toString(), QStringLiteral("collapse"));
+    }
+
 private:
     QTemporaryDir m_settings;
 };

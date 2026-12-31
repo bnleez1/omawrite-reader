@@ -86,6 +86,8 @@ public:
 
     // The tree as rows, folders first, descending only into expanded folders.
     Q_INVOKABLE QVariantList treeRows(const QStringList &expanded) const;
+    // Every non-hidden folder in the vault, as paths relative to root.
+    Q_INVOKABLE QStringList folders() const;
     // Folders that hold a path, so the tree can reveal it.
     Q_INVOKABLE QStringList ancestors(const QString &rel) const;
     Q_INVOKABLE QVariantList quickSwitch(const QString &query, int limit = 50) const;
